@@ -8,13 +8,18 @@ from typing import Callable, Optional
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+from domains.duplex import DuplexMetrics, DuplexMode, build_realtime_input_config
+from domains.paralinguistics import build_system_prompt
+from domains.tools import AsyncToolRunner
 
 
 VALID_VOICE_NAMES = {"Puck", "Charon", "Fenrir", "Aoede", "Kore"}
+DEFAULT_MODEL = "gemini-4-live-translate"
+LEGACY_MODEL = "gemini-3.5-live-translate-preview"
 
 
 class GeminiLiveAudioSession:
-    """Independent Gemini 3.5 Live Streaming Session for a single directional audio channel."""
+    """Independent Gemini 4 Live Translate Streaming Session for a single directional audio channel."""
 
     def __init__(
         self,
@@ -24,6 +29,11 @@ class GeminiLiveAudioSession:
         sample_rate: int = 16000,
         channel_name: str = "channel",
         output_sample_rate: int = 24000,
+        duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER,
+        prosody_transfer: bool = True,
+        tool_runner: Optional[AsyncToolRunner] = None,
+        enable_tools: bool = False,
+        model: str = DEFAULT_MODEL,
     ) -> None:
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY", "")
         self.target_lang = target_lang
@@ -31,6 +41,12 @@ class GeminiLiveAudioSession:
         self.sample_rate = sample_rate
         self.output_sample_rate = output_sample_rate
         self.channel_name = channel_name
+        self.duplex_mode = duplex_mode
+        self.prosody_transfer = prosody_transfer
+        self.duplex_metrics = DuplexMetrics(mode=duplex_mode)
+        self.tool_runner = tool_runner
+        self.enable_tools = enable_tools
+        self.model = model
 
         self.client: Optional[genai.Client] = None
         if self.api_key:
@@ -150,14 +166,15 @@ class GeminiLiveAudioSession:
             raise ValueError("Gemini changed PCM sample rate within a turn")
         now = time.monotonic()
         self.last_audio_received_time = now
+        raw_samples = np.frombuffer(raw, dtype="<i2")
         if not self._first_audio:
-            if self._captured_at is not None and self._sent_at is not None:
+            if self._captured_at is not None and self._sent_at is not None and np.any(raw_samples):
                 self.measured_latency_ms = round((now - self._sent_at) * 1000)
                 self.send_to_audio.add((now - self._sent_at) * 1000)
                 self.capture_to_audio.add((now - self._captured_at) * 1000)
                 self._pending_timing = PlaybackTiming(self._captured_at, now)
-            self._first_audio = True
-        samples = self._resampler.process(np.frombuffer(raw, dtype="<i2"))
+                self._first_audio = True
+        samples = self._resampler.process(raw_samples)
         if self.on_audio_chunk and len(samples):
             self.on_audio_chunk(samples, self._pending_timing)
             self._pending_timing = None
@@ -211,6 +228,7 @@ class GeminiLiveAudioSession:
         self.capture_to_playback = LatencyStats()
         self.receive_to_playback = LatencyStats()
         self.send_wait = LatencyStats()
+        self.duplex_metrics.reset(self.duplex_mode)
         self.simulated = not self.client or not self.api_key
         if self.simulated:
             self._report_error("Gemini API ключ не вказано. Демонстраційний режим, метрики перекладу недоступні.", "NO_API_KEY")
@@ -231,24 +249,12 @@ class GeminiLiveAudioSession:
             )
         )
 
-        if self.channel_name == "outgoing":
-            system_prompt = (
-                f"You are a dedicated real-time simultaneous voice interpreter translating spoken Ukrainian into {self.target_lang}. "
-                f"Translate immediately and continuously as the user speaks, phrase-by-phrase, with minimal latency. "
-                f"Do not wait for full sentences or long pauses before starting speech synthesis. "
-                f"You MUST strictly maintain the assigned speaker voice '{self.voice_name}' across all speech turns, sentences, and pauses. "
-                f"Never switch voices, alter timbre, change pitch, or change gender after pauses or silence. "
-                f"Only synthesize accurate speech in {self.target_lang}. Do not produce meta-commentary, explanations, or conversational filler."
-            )
-        else:
-            system_prompt = (
-                f"You are a dedicated real-time simultaneous voice interpreter translating incoming speech into Ukrainian (uk). "
-                f"Translate immediately and continuously as the speaker speaks, phrase-by-phrase, with minimal latency. "
-                f"Do not wait for full sentences or long pauses before starting speech synthesis. "
-                f"You MUST strictly maintain the assigned speaker voice '{self.voice_name}' across all speech turns, sentences, and pauses. "
-                f"Never switch voices, alter timbre, change pitch, or change gender after pauses or silence. "
-                f"Only synthesize accurate, fluent speech in Ukrainian. Do not produce meta-commentary, explanations, or conversational filler."
-            )
+        system_prompt = build_system_prompt(
+            channel_name=self.channel_name,
+            target_lang=self.target_lang,
+            voice_name=self.voice_name,
+            prosody_transfer=self.prosody_transfer,
+        )
 
         system_instruction = types.Content(
             parts=[types.Part.from_text(text=system_prompt)]
@@ -257,7 +263,6 @@ class GeminiLiveAudioSession:
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             speech_config=speech_config,
-            temperature=0.0,
             system_instruction=system_instruction,
             translation_config=types.TranslationConfig(
                 target_language_code=self.target_lang,
@@ -265,13 +270,12 @@ class GeminiLiveAudioSession:
             ),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
-            realtime_input_config=types.RealtimeInputConfig(
-                activity_handling=types.ActivityHandling.NO_INTERRUPTION,
-            ),
+            realtime_input_config=build_realtime_input_config(self.duplex_mode),
+            tools=self.tool_runner.build_tools() if (self.enable_tools and self.tool_runner is not None) else None,
         )
 
         try:
-            async with self.client.aio.live.connect(model="gemini-3.5-live-translate-preview", config=config) as session:
+            async with self.client.aio.live.connect(model=self.model, config=config) as session:
                 async def send_audio_worker():
                     while self.is_running:
                         chunk = await input_queue.get()
@@ -304,6 +308,15 @@ class GeminiLiveAudioSession:
                                 self._sent_at = now
                         await session.send_realtime_input(audio=types.Blob(data=chunk.data, mime_type=f"audio/pcm;rate={self.sample_rate}"))
 
+                async def handle_tool_calls(function_calls):
+                    if self.tool_runner is None:
+                        return
+                    try:
+                        responses = await asyncio.gather(*(self.tool_runner.execute_call(fc) for fc in function_calls))
+                        await session.send_tool_response(function_responses=list(responses))
+                    except Exception as exc:
+                        print(f"[GeminiLive:{self.channel_name}] Async tool call error: {exc}")
+
                 async def receive_audio_worker():
                     while self.is_running:
                         received = False
@@ -311,18 +324,26 @@ class GeminiLiveAudioSession:
                         last_content = None
                         async for response in session.receive():
                             received = True
+                            tool_call = getattr(response, "tool_call", None)
+                            if tool_call and getattr(tool_call, "function_calls", None) and self.tool_runner is not None:
+                                task = asyncio.create_task(handle_tool_calls(tool_call.function_calls))
+                                self._tasks.add(task)
+                                task.add_done_callback(self._tasks.discard)
                             content = response.server_content
                             last_content = content
                             if not content:
                                 continue
                             if content.interrupted:
                                 # Discard only this channel's interrupted output and filter state.
+                                t0 = time.perf_counter()
                                 self._resampler = None
                                 self._source_rate = None
                                 self._pending_timing = None
                                 self._first_audio = False
                                 if self.on_interrupt:
                                     self.on_interrupt()
+                                recovery_ms = (time.perf_counter() - t0) * 1000.0
+                                self.duplex_metrics.record_interruption(recovery_ms)
                                 continue
                             if content.model_turn:
                                 for part in content.model_turn.parts or []:

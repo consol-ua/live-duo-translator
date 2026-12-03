@@ -22,6 +22,9 @@ from pydantic import BaseModel, Field
 
 from audio_engine import DualChannelAudioEngine
 from ai_pipeline import GeminiLiveAudioSession
+from domains.duplex import DuplexMode
+from domains.evaluation import NoiseScenario
+from domains.tools import AsyncToolRunner, DomainGlossary
 
 # Setup Logging
 LOGS_DIR = Path(__file__).parent / "logs"
@@ -102,6 +105,7 @@ app.add_middleware(
 
 # Global Audio Engine
 audio_engine = DualChannelAudioEngine()
+tool_runner = AsyncToolRunner(glossary=DomainGlossary())
 
 # Global AI Sessions
 outgoing_ai = GeminiLiveAudioSession(
@@ -109,12 +113,14 @@ outgoing_ai = GeminiLiveAudioSession(
     target_lang="en",
     voice_name="Puck",
     channel_name="outgoing",
+    tool_runner=tool_runner,
 )
 incoming_ai = GeminiLiveAudioSession(
     api_key=os.environ.get("GEMINI_API_KEY", ""),
     target_lang="uk",
     voice_name="Aoede",
     channel_name="incoming",
+    tool_runner=tool_runner,
 )
 
 # Audio Queue routing
@@ -145,6 +151,11 @@ class CallStartRequest(BaseModel):
     incoming_voice: str = "Aoede"
     ducking_factor: float = 0.2
     jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
+    noise_suppression: bool = True
+    speaker_lock: bool = False
+    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
+    prosody_transfer: bool = True
+    enable_tools: bool = True
     api_key: Optional[str] = None
 
 class SampleStartRequest(BaseModel):
@@ -154,6 +165,13 @@ class SampleStartRequest(BaseModel):
     jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
     partner_lang: str = "en"
     voice_name: str = "Aoede"
+    noise_scenario: NoiseScenario = NoiseScenario.NONE
+    snr_db: float = Field(default=10.0, ge=-5.0, le=20.0)
+    noise_suppression: bool = True
+    speaker_lock: bool = False
+    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
+    prosody_transfer: bool = True
+    enable_tools: bool = True
     api_key: Optional[str] = None
 
 class DubbingStartRequest(BaseModel):
@@ -163,6 +181,11 @@ class DubbingStartRequest(BaseModel):
     voice_name: str = "Aoede"
     ducking_factor: float = 0.2
     jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
+    noise_suppression: bool = True
+    speaker_lock: bool = False
+    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
+    prosody_transfer: bool = True
+    enable_tools: bool = True
     api_key: Optional[str] = None
 
 class MicTestStartRequest(BaseModel):
@@ -314,6 +337,7 @@ def audio_metrics():
 async def state_broadcast_loop() -> None:
     while True:
         if manager.active_connections:
+            diarization_snapshot = audio_engine.speaker_tracker.snapshot()
             payload = {
                 "is_call_active": state.is_call_active,
                 "is_dubbing_active": state.is_dubbing_active,
@@ -326,6 +350,19 @@ async def state_broadcast_loop() -> None:
                 "jitter_buffer_ms": state.jitter_buffer_ms,
                 "mic_test_latency_ms": state.mic_test_latency_ms,
                 "audio_metrics": audio_metrics(),
+                "evaluation": audio_engine.evaluation_tracker.snapshot(),
+                "acoustics": audio_engine.acoustic_filter.snapshot(),
+                "diarization": diarization_snapshot,
+                "action_items": tool_runner.snapshot_action_items(),
+                "duplex": {
+                    "mode": outgoing_ai.duplex_mode.value,
+                    "interruption_count": outgoing_ai.duplex_metrics.interruption_count + incoming_ai.duplex_metrics.interruption_count,
+                    "last_barge_in_recovery_ms": (
+                        incoming_ai.duplex_metrics.last_barge_in_recovery_ms
+                        if incoming_ai.duplex_metrics.last_barge_in_recovery_ms is not None
+                        else outgoing_ai.duplex_metrics.last_barge_in_recovery_ms
+                    ),
+                },
                 "is_stopping": state.is_stopping,
                 "last_error": state.last_error,
                 "logs": list(in_memory_logs)[-40:],
@@ -335,6 +372,7 @@ async def state_broadcast_loop() -> None:
                     "stt_history": state.outgoing_stt_history,
                     "translated_history": state.outgoing_trans_history,
                     "volume_db": round(state.outgoing_volume_db, 1),
+                    "paralinguistic_tag": audio_engine.outgoing_prosody.current_tag.value,
                 },
                 "incoming": {
                     "stt_text": state.incoming_stt,
@@ -343,6 +381,9 @@ async def state_broadcast_loop() -> None:
                     "translated_history": state.incoming_trans_history,
                     "volume_db": round(state.incoming_volume_db, 1),
                     "is_ducking": state.is_incoming_ducking,
+                    "paralinguistic_tag": audio_engine.incoming_prosody.current_tag.value,
+                    "speaker_id": diarization_snapshot.get("active_speaker_id"),
+                    "speaker_label": diarization_snapshot.get("active_speaker_label"),
                 },
             }
             await manager.broadcast(payload)
@@ -463,12 +504,20 @@ async def start_call(req: CallStartRequest):
 
     outgoing_ai.target_lang = req.partner_lang
     outgoing_ai.set_voice(req.outgoing_voice)
+    outgoing_ai.duplex_mode = req.duplex_mode
+    outgoing_ai.prosody_transfer = req.prosody_transfer
+    outgoing_ai.enable_tools = req.enable_tools
 
     incoming_ai.target_lang = "uk"
     incoming_ai.set_voice(req.incoming_voice)
+    incoming_ai.duplex_mode = req.duplex_mode
+    incoming_ai.prosody_transfer = req.prosody_transfer
+    incoming_ai.enable_tools = req.enable_tools
+    tool_runner.reset()
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
+    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.outgoing_stt = ""
     state.outgoing_translation = ""
@@ -545,6 +594,9 @@ async def start_dubbing(req: DubbingStartRequest):
     incoming_ai.target_lang = "uk"
     if not incoming_ai.set_voice(req.voice_name):
         add_log_entry("WARN", f"Голос '{req.voice_name}' не застосовано (попередня сесія ще активна).", "dubbing")
+    incoming_ai.duplex_mode = req.duplex_mode
+    incoming_ai.prosody_transfer = req.prosody_transfer
+    incoming_ai.enable_tools = False
 
     state.partner_lang = req.source_lang
     state.incoming_voice = req.voice_name
@@ -552,6 +604,7 @@ async def start_dubbing(req: DubbingStartRequest):
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
+    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.incoming_stt = ""
     state.incoming_translation = ""
@@ -632,6 +685,7 @@ async def start_sample_test(req: SampleStartRequest):
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
+    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.incoming_stt = ""
     state.incoming_translation = ""
@@ -640,7 +694,12 @@ async def start_sample_test(req: SampleStartRequest):
     state.active_sample_id = req.sample_id
     state.is_testing_active = True
 
-    add_log_entry("INFO", f"Запуск семплу '{sample_meta['title']}' (голос: {req.voice_name}).", "sample")
+    noise_info = (
+        f", шум: {req.noise_scenario.value} (SNR {req.snr_db:+.0f} dB)"
+        if req.noise_scenario != NoiseScenario.NONE
+        else ""
+    )
+    add_log_entry("INFO", f"Запуск семплу '{sample_meta['title']}' (голос: {req.voice_name}{noise_info}).", "sample")
 
     try:
         audio_engine.start_sample_test(headphones_index=req.headphones_index)
@@ -659,7 +718,12 @@ async def start_sample_test(req: SampleStartRequest):
     async def run_sample():
         completed = False
         try:
-            await audio_engine.sample_playback_loop(str(sample_path))
+            await audio_engine.sample_playback_loop(
+                str(sample_path),
+                noise_scenario=req.noise_scenario,
+                snr_db=req.snr_db,
+                apply_acoustics=req.noise_suppression or req.speaker_lock,
+            )
             state.is_stopping = True
             completed = await incoming_ai.finish(audio_engine.incoming_input_queue)
             played = await audio_engine._finish_playback(timeout=15.0)

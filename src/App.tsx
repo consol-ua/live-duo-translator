@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from "react";
+import { DuplexMode, NoiseScenario } from "./api";
 import { useBackendState } from "./hooks/useBackendState";
 import { useAudioDevices } from "./hooks/useAudioDevices";
 import { useSessionControls } from "./hooks/useSessionControls";
@@ -36,6 +37,13 @@ export const App: React.FC = () => {
 
   const [duckingFactor, setDuckingFactor] = useState<number>(0.2);
   const [jitterBufferMs, setJitterBufferMs] = useState<number>(40);
+  const [noiseScenario, setNoiseScenario] = useState<NoiseScenario>("none");
+  const [snrDb, setSnrDb] = useState<number>(10);
+  const [noiseSuppression, setNoiseSuppression] = useState<boolean>(true);
+  const [speakerLock, setSpeakerLock] = useState<boolean>(false);
+  const [duplexMode, setDuplexMode] = useState<DuplexMode>("strict_interpreter");
+  const [prosodyTransfer, setProsodyTransfer] = useState<boolean>(true);
+  const [enableTools, setEnableTools] = useState<boolean>(true);
 
   const backendState = useBackendState();
   const audioDevices = useAudioDevices();
@@ -61,7 +69,7 @@ export const App: React.FC = () => {
             Gemini Live Duo Translator
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Двосторонній синхронний AI-перекладач для Zoom та Google Meet (gemini-3.5-live-translate)
+            Двосторонній синхронний AI-перекладач для Zoom та Google Meet (gemini-4-live-translate)
           </p>
         </div>
 
@@ -236,6 +244,16 @@ export const App: React.FC = () => {
             onDuckingChange={sessionControls.handleDuckingChange}
             jitterBufferMs={jitterBufferMs}
             onJitterBufferChange={sessionControls.handleJitterBufferChange}
+            noiseSuppression={noiseSuppression}
+            onToggleNoiseSuppression={setNoiseSuppression}
+            speakerLock={speakerLock}
+            onToggleSpeakerLock={setSpeakerLock}
+            duplexMode={duplexMode}
+            onSelectDuplexMode={setDuplexMode}
+            prosodyTransfer={prosodyTransfer}
+            onToggleProsodyTransfer={setProsodyTransfer}
+            enableTools={enableTools}
+            onToggleEnableTools={setEnableTools}
             state={backendState}
             isLoading={sessionControls.isLoading}
             onRefreshDevices={audioDevices.refreshDevices}
@@ -250,6 +268,11 @@ export const App: React.FC = () => {
               incoming_voice: incomingVoice,
               ducking_factor: duckingFactor,
               jitter_buffer_ms: jitterBufferMs,
+              noise_suppression: noiseSuppression,
+              speaker_lock: speakerLock,
+              duplex_mode: duplexMode,
+              prosody_transfer: prosodyTransfer,
+              enable_tools: enableTools,
               api_key: apiKey || undefined,
             })}
           />
@@ -301,6 +324,14 @@ export const App: React.FC = () => {
             onDuckingChange={sessionControls.handleDuckingChange}
             jitterBufferMs={jitterBufferMs}
             onJitterBufferChange={sessionControls.handleJitterBufferChange}
+            noiseScenario={noiseScenario}
+            onSelectNoiseScenario={setNoiseScenario}
+            snrDb={snrDb}
+            onChangeSnrDb={setSnrDb}
+            noiseSuppression={noiseSuppression}
+            onToggleNoiseSuppression={setNoiseSuppression}
+            speakerLock={speakerLock}
+            onToggleSpeakerLock={setSpeakerLock}
             state={backendState}
             isLoading={sessionControls.isLoading}
             onToggleSampleTest={() => sessionControls.handleToggleSampleTest({
@@ -310,6 +341,10 @@ export const App: React.FC = () => {
               voice_name: sampleVoice,
               ducking_factor: duckingFactor,
               jitter_buffer_ms: jitterBufferMs,
+              noise_scenario: noiseScenario,
+              snr_db: snrDb,
+              noise_suppression: noiseSuppression,
+              speaker_lock: speakerLock,
               api_key: apiKey || undefined,
             })}
             onStartMicTest={() => sessionControls.handleStartMicTest({

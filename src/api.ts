@@ -29,9 +29,27 @@ export interface LogEntry {
   source: string;
 }
 
+export type DuplexMode = "strict_interpreter" | "natural_full_duplex";
+
+export type ParalinguisticTag =
+  | "neutral"
+  | "urgent"
+  | "hesitant"
+  | "emphatic"
+  | "calm";
+
+export interface DuplexState {
+  mode: DuplexMode | string;
+  interruption_count: number;
+  last_barge_in_recovery_ms: number | null;
+}
+
 export interface TranscriptItem {
   timestamp: string;
   text: string;
+  paralinguistic_tag?: ParalinguisticTag;
+  speaker_id?: string;
+  speaker_label?: string;
 }
 
 export interface StreamTelemetry {
@@ -41,6 +59,44 @@ export interface StreamTelemetry {
   translated_history?: TranscriptItem[];
   volume_db: number;
   is_ducking?: boolean;
+  paralinguistic_tag?: ParalinguisticTag;
+  speaker_id?: string;
+  speaker_label?: string;
+}
+
+export interface ActionItem {
+  timestamp: string;
+  text: string;
+  owner?: string | null;
+}
+
+export interface DiarizationState {
+  active_speaker_id: string | null;
+  active_speaker_label: string | null;
+  speakers_detected: number;
+}
+
+export type NoiseScenario =
+  | "none"
+  | "tv_dialogue"
+  | "car_cabin"
+  | "office_chatter"
+  | "hospital_pa";
+
+export interface EvaluationState {
+  noise_scenario: NoiseScenario | string;
+  snr_db: number;
+  injected_noise_rms_db: number | null;
+  signal_rms_db: number | null;
+  frames_processed?: number;
+}
+
+export interface AcousticsState {
+  noise_suppression_enabled: boolean;
+  speaker_lock_enabled: boolean;
+  has_enrolled_profile: boolean;
+  rejected_frames: number;
+  last_similarity: number | null;
 }
 
 export interface DualBackendState {
@@ -56,6 +112,11 @@ export interface DualBackendState {
   mic_test_latency_ms: number | null;
   is_stopping?: boolean;
   audio_metrics?: AudioMetrics;
+  evaluation?: EvaluationState;
+  acoustics?: AcousticsState;
+  duplex?: DuplexState;
+  diarization?: DiarizationState;
+  action_items?: ActionItem[];
   last_error: string | null;
   logs: LogEntry[];
   outgoing: StreamTelemetry;
@@ -72,6 +133,11 @@ export interface CallStartPayload {
   incoming_voice: string;
   ducking_factor: number;
   jitter_buffer_ms: number;
+  noise_suppression?: boolean;
+  speaker_lock?: boolean;
+  duplex_mode?: DuplexMode;
+  prosody_transfer?: boolean;
+  enable_tools?: boolean;
   api_key?: string;
 }
 
@@ -92,6 +158,10 @@ export interface SampleStartPayload {
   jitter_buffer_ms: number;
   partner_lang: string;
   voice_name: string;
+  noise_scenario?: NoiseScenario;
+  snr_db?: number;
+  noise_suppression?: boolean;
+  speaker_lock?: boolean;
   api_key?: string;
 }
 

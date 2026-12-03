@@ -5,6 +5,7 @@ import {
   SampleInfo,
   GeminiVoice,
   MicTestResult,
+  NoiseScenario,
 } from "../api";
 import { VuMeter } from "./VuMeter";
 import { TranscriptBox } from "./TranscriptBox";
@@ -25,6 +26,9 @@ import {
   Zap,
   Play,
   Pause,
+  Tv,
+  Activity,
+  ShieldCheck,
 } from "lucide-react";
 
 interface TestingViewProps {
@@ -46,12 +50,28 @@ interface TestingViewProps {
   onDuckingChange: (factor: number) => void;
   jitterBufferMs: number;
   onJitterBufferChange: (ms: number) => void;
+  noiseScenario: NoiseScenario;
+  onSelectNoiseScenario: (scenario: NoiseScenario) => void;
+  snrDb: number;
+  onChangeSnrDb: (snr: number) => void;
+  noiseSuppression: boolean;
+  onToggleNoiseSuppression: (enabled: boolean) => void;
+  speakerLock: boolean;
+  onToggleSpeakerLock: (enabled: boolean) => void;
   state: DualBackendState;
   isLoading: boolean;
   onToggleSampleTest: () => void;
   onStartMicTest: () => Promise<void>;
   onStopMicTest: () => Promise<MicTestResult | undefined>;
 }
+
+const NOISE_SCENARIO_OPTIONS: ReadonlyArray<{ value: NoiseScenario; label: string }> = [
+  { value: "none", label: "Вимкнено (Чистий студійний звук)" },
+  { value: "tv_dialogue", label: "TV Test: Фоновий телевізор (Діалог)" },
+  { value: "car_cabin", label: "Шум салону автомобіля" },
+  { value: "office_chatter", label: "Шумний офіс / клавіатура" },
+  { value: "hospital_pa", label: "Лікарняні оголошення (PA)" },
+];
 
 export const TestingView = React.memo<TestingViewProps>(({
   samples,
@@ -72,6 +92,14 @@ export const TestingView = React.memo<TestingViewProps>(({
   onDuckingChange,
   jitterBufferMs,
   onJitterBufferChange,
+  noiseScenario,
+  onSelectNoiseScenario,
+  snrDb,
+  onChangeSnrDb,
+  noiseSuppression,
+  onToggleNoiseSuppression,
+  speakerLock,
+  onToggleSpeakerLock,
   state,
   isLoading,
   onToggleSampleTest,
@@ -330,6 +358,165 @@ export const TestingView = React.memo<TestingViewProps>(({
               )}
             </div>
           )}
+
+          {/* Tofu-1 TV Test & Noise Simulator */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Tv className="w-4 h-4 text-amber-400" />
+                <span className="text-xs font-semibold text-slate-200">
+                  Tofu-1 TV Test &amp; Симулятор фонового шуму
+                </span>
+              </div>
+
+              {state.is_testing_active &&
+                state.evaluation &&
+                state.evaluation.noise_scenario !== "none" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-400">
+                      <Activity className="w-3 h-3" />
+                      Сигнал:{" "}
+                      {state.evaluation.signal_rms_db !== null
+                        ? `${state.evaluation.signal_rms_db.toFixed(1)} dB`
+                        : "—"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-amber-400">
+                      <Activity className="w-3 h-3" />
+                      Шум:{" "}
+                      {state.evaluation.injected_noise_rms_db !== null
+                        ? `${state.evaluation.injected_noise_rms_db.toFixed(1)} dB`
+                        : "—"}
+                    </span>
+                  </div>
+                )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-slate-300">
+                  Сценарій фонового шуму
+                </label>
+                <select
+                  value={noiseScenario}
+                  onChange={(e) => onSelectNoiseScenario(e.target.value as NoiseScenario)}
+                  disabled={state.is_testing_active}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                >
+                  {NOISE_SCENARIO_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {noiseScenario !== "none" && (
+                <div className="space-y-1">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[11px] font-medium text-slate-300">
+                      Співвідношення сигнал/шум (SNR)
+                    </label>
+                    <span className="text-[11px] font-mono font-semibold text-amber-400">
+                      {snrDb > 0 ? `+${snrDb} dB` : `${snrDb} dB`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-5"
+                    max="20"
+                    step="1"
+                    value={snrDb}
+                    onChange={(e) => onChangeSnrDb(parseInt(e.target.value, 10))}
+                    disabled={state.is_testing_active}
+                    className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500 disabled:opacity-50"
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                    <span>-5 dB (Гучний шум)</span>
+                    <span>+20 dB (Тихий фон)</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Acoustic Protection (Tofu-1) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-indigo-400" />
+                <span className="text-xs font-semibold text-slate-200">
+                  Акустичний захист (Tofu-1)
+                </span>
+              </div>
+
+              {state.is_testing_active && state.acoustics && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
+                    Відхилено чужих фреймів:{" "}
+                    <strong className="text-indigo-400">{state.acoustics.rejected_frames}</strong>
+                  </span>
+                  {(speakerLock || state.acoustics.speaker_lock_enabled) &&
+                    !state.acoustics.has_enrolled_profile && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-300">
+                        Профіль голосу не створено
+                      </span>
+                    )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label
+                className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
+                  state.is_testing_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <div className="text-xs font-medium text-slate-200">
+                    Шумопридушення (Noise Separation)
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Приглушує шум авто, клавіатури та фонове оточення.
+                  </p>
+                </div>
+                <div className="relative shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={noiseSuppression}
+                    onChange={(e) => onToggleNoiseSuppression(e.target.checked)}
+                    disabled={state.is_testing_active}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+                </div>
+              </label>
+
+              <label
+                className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
+                  state.is_testing_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <div className="text-xs font-medium text-slate-200">
+                    Захист від сторонніх голосів (Speaker Lock / TV Filter)
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Відфільтровує голоси з ТБ та фону за збереженим профілем голосу.
+                  </p>
+                </div>
+                <div className="relative shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={speakerLock}
+                    onChange={(e) => onToggleSpeakerLock(e.target.checked)}
+                    disabled={state.is_testing_active}
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+                </div>
+              </label>
+            </div>
+          </div>
 
           {/* Audio Output & DSP Controls */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm">

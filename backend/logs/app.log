@@ -688,3 +688,107 @@
 [2026-11-06 14:21:27,761] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
 [2026-11-06 14:24:53,489] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
 [2026-11-06 14:24:53,489] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-06 18:18:30,384] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-06 18:18:30,976] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-06 18:18:31,152] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-06 18:18:31,152] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-06 18:19:02,422] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-06 18:19:02,422] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-06 18:19:30,743] [ERROR] [gemini_translator]: [GeminiAPI:DRAIN_TIMEOUT] Не отримано завершення перекладу до таймауту.
+[2026-11-06 18:19:30,743] [ERROR] [gemini_translator]: [GeminiAPI:DRAIN_TIMEOUT] Не отримано завершення перекладу до таймауту.
+[2026-11-06 18:19:31,088] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-06 18:19:31,088] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-06 18:20:53,294] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-06 18:20:53,294] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-06 18:29:53,484] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-06 18:29:53,484] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:06:52,474] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-18 11:06:53,688] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-18 11:06:53,959] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-18 11:06:53,959] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-11-18 11:07:28,776] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-11-18 11:07:28,776] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-11-18 11:07:56,633] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-11-18 11:07:56,633] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-11-18 11:08:31,681] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-18 11:08:31,681] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-18 11:09:24,951] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:09:24,951] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:09:30,597] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-18 11:09:30,597] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-11-18 11:10:58,694] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:10:58,694] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:11:03,988] [INFO] [gemini_translator]: [audio] Розмір Jitter Buffer: 50 мс.
+[2026-11-18 11:11:03,988] [INFO] [gemini_translator]: [audio] Розмір Jitter Buffer: 50 мс.
+[2026-11-18 11:11:15,396] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Fenrir).
+[2026-11-18 11:11:15,396] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Fenrir).
+[2026-11-18 11:12:49,015] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-11-18 11:12:49,015] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 18:59:55,710] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 18:59:56,932] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 18:59:57,206] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 18:59:57,206] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:01:05,328] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:01:05,328] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:01:47,499] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:01:47,499] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:02:52,902] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-12-03 19:02:52,902] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-12-03 19:03:18,185] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:03:18,185] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:03:57,198] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-12-03 19:03:57,198] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Aoede).
+[2026-12-03 19:04:15,032] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:04:15,032] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:04:54,810] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir, шум: tv_dialogue (SNR +6 dB)).
+[2026-12-03 19:04:54,810] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir, шум: tv_dialogue (SNR +6 dB)).
+[2026-12-03 19:05:14,637] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:05:14,637] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:05:18,993] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir).
+[2026-12-03 19:05:18,993] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir).
+[2026-12-03 19:05:38,776] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:05:38,776] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:05:51,246] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir, шум: car_cabin (SNR +6 dB)).
+[2026-12-03 19:05:51,246] [INFO] [gemini_translator]: [sample] Запуск семплу 'IT Daily Standup' (голос: Fenrir, шум: car_cabin (SNR +6 dB)).
+[2026-12-03 19:06:19,718] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:06:19,718] [INFO] [gemini_translator]: [sample] Відтворення семплу зупинено через помилку.
+[2026-12-03 19:06:51,728] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:06:51,728] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:07:29,379] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:07:29,379] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:15:54,318] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:15:54,511] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:15:54,511] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:16:02,768] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:16:02,976] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:16:02,976] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:21:28,116] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:21:28,116] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:21:47,186] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:21:47,186] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:22:07,176] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:22:07,176] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:22:52,733] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:22:52,733] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:22:57,176] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Fenrir).
+[2026-12-03 19:22:57,176] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Fenrir).
+[2026-12-03 19:23:36,303] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:23:36,303] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:23:51,549] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:23:52,792] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:23:52,989] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:23:52,989] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:25:02,662] [INFO] [gemini_translator]: [call] Запуск дзвінка (мова: es, вихідний голос: Puck, вхідний: Aoede).
+[2026-12-03 19:25:02,662] [INFO] [gemini_translator]: [call] Запуск дзвінка (мова: es, вихідний голос: Puck, вхідний: Aoede).
+[2026-12-03 19:26:59,627] [INFO] [gemini_translator]: [call] Синхронний дзвінок зупинено.
+[2026-12-03 19:26:59,627] [INFO] [gemini_translator]: [call] Синхронний дзвінок зупинено.
+[2026-12-03 19:27:41,814] [INFO] [gemini_translator]: [call] Запуск дзвінка (мова: es, вихідний голос: Puck, вхідний: Aoede).
+[2026-12-03 19:27:41,814] [INFO] [gemini_translator]: [call] Запуск дзвінка (мова: es, вихідний голос: Puck, вхідний: Aoede).
+[2026-12-03 19:32:56,801] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:32:58,078] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:32:58,395] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:32:58,395] [INFO] [gemini_translator]: [system] Сервер перекладача успішно ініціалізовано.
+[2026-12-03 19:33:52,238] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:33:52,238] [INFO] [gemini_translator]: [dubbing] Запуск дублювання відео (джерело: en, голос дубляжу: Aoede).
+[2026-12-03 19:34:14,253] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.
+[2026-12-03 19:34:14,253] [INFO] [gemini_translator]: [dubbing] Дублювання відео зупинено.

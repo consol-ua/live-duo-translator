@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { AudioDevice, DualBackendState, GeminiVoice } from "../api";
+import { AudioDevice, DualBackendState, DuplexMode, GeminiVoice } from "../api";
 import { VuMeter } from "./VuMeter";
 import { TranscriptBox } from "./TranscriptBox";
 import { SetupGuide } from "./SetupGuide";
@@ -15,6 +15,9 @@ import {
   Sparkles,
   AlertTriangle,
   RefreshCw,
+  ShieldCheck,
+  Users,
+  ListChecks,
 } from "lucide-react";
 
 interface CallViewProps {
@@ -37,6 +40,16 @@ interface CallViewProps {
   onDuckingChange: (factor: number) => void;
   jitterBufferMs: number;
   onJitterBufferChange: (ms: number) => void;
+  noiseSuppression: boolean;
+  onToggleNoiseSuppression: (enabled: boolean) => void;
+  speakerLock: boolean;
+  onToggleSpeakerLock: (enabled: boolean) => void;
+  duplexMode: DuplexMode;
+  onSelectDuplexMode: (mode: DuplexMode) => void;
+  prosodyTransfer: boolean;
+  onToggleProsodyTransfer: (enabled: boolean) => void;
+  enableTools: boolean;
+  onToggleEnableTools: (enabled: boolean) => void;
   state: DualBackendState;
   isLoading: boolean;
   onToggleCall: () => void;
@@ -64,6 +77,16 @@ export const CallView = React.memo<CallViewProps>(({
   onDuckingChange,
   jitterBufferMs,
   onJitterBufferChange,
+  noiseSuppression,
+  onToggleNoiseSuppression,
+  speakerLock,
+  onToggleSpeakerLock,
+  duplexMode,
+  onSelectDuplexMode,
+  prosodyTransfer,
+  onToggleProsodyTransfer,
+  enableTools,
+  onToggleEnableTools,
   state,
   isLoading,
   onToggleCall,
@@ -225,6 +248,7 @@ export const CallView = React.memo<CallViewProps>(({
               history={state.outgoing.stt_history}
               placeholder="Говоріть у мікрофон українською..."
               themeColor="indigo"
+              paralinguisticTag={state.outgoing.paralinguistic_tag}
             />
             <TranscriptBox
               title={`Переклад у Zoom (${partnerLangLabel}) [${outgoingVoice}]`}
@@ -232,6 +256,7 @@ export const CallView = React.memo<CallViewProps>(({
               history={state.outgoing.translated_history}
               placeholder="Синхронний AI-переклад транслюватиметься сюди..."
               themeColor="sky"
+              paralinguisticTag={state.outgoing.paralinguistic_tag}
             />
           </div>
         </section>
@@ -393,6 +418,9 @@ export const CallView = React.memo<CallViewProps>(({
               history={state.incoming.stt_history}
               placeholder="Очікування звуку зі співрозмовника..."
               themeColor="amber"
+              paralinguisticTag={state.incoming.paralinguistic_tag}
+              speakerId={state.incoming.speaker_id}
+              speakerLabel={state.incoming.speaker_label}
             />
             <TranscriptBox
               title={`Переклад у навушниках (Українська) [${incomingVoice}]`}
@@ -400,9 +428,234 @@ export const CallView = React.memo<CallViewProps>(({
               history={state.incoming.translated_history}
               placeholder="Український голос та переклад з'являться тут..."
               themeColor="emerald"
+              paralinguisticTag={state.incoming.paralinguistic_tag}
+              speakerId={state.incoming.speaker_id}
+              speakerLabel={state.incoming.speaker_label}
             />
           </div>
         </section>
+      </div>
+
+      {/* Action Items (Tofu-1 Tools) */}
+      {state.action_items && state.action_items.length > 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ListChecks className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-semibold text-slate-200">
+                Зафіксовані Action Items (Tofu-1 Tools)
+              </span>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800/40">
+              {state.action_items.length}
+            </span>
+          </div>
+          <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+            {state.action_items.map((item, idx) => (
+              <li
+                key={`${item.timestamp}-${idx}`}
+                className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800/80 text-xs"
+              >
+                <div className="flex items-baseline gap-2 min-w-0 flex-1">
+                  <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                    {item.timestamp}
+                  </span>
+                  <span className="text-slate-200 break-words">{item.text}</span>
+                </div>
+                {item.owner && (
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-950/70 text-indigo-300 border border-indigo-700/50 shrink-0">
+                    {item.owner}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Acoustic Protection (Tofu-1) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-indigo-400" />
+            <span className="text-xs font-semibold text-slate-200">
+              Акустичний захист (Tofu-1)
+            </span>
+          </div>
+
+          {state.is_call_active &&
+            (state.acoustics ||
+              state.duplex ||
+              (state.diarization && state.diarization.speakers_detected > 0)) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {state.diarization && state.diarization.speakers_detected > 0 && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
+                  <Users className="w-3.5 h-3.5 text-sky-400" />
+                  Спікерів:{" "}
+                  <strong className="text-sky-400">{state.diarization.speakers_detected}</strong>
+                  {state.diarization.active_speaker_label && (
+                    <span className="text-slate-400">
+                      ({state.diarization.active_speaker_label})
+                    </span>
+                  )}
+                </span>
+              )}
+              {state.acoustics && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
+                    Відхилено чужих фреймів:{" "}
+                    <strong className="text-indigo-400">{state.acoustics.rejected_frames}</strong>
+                  </span>
+                  {(speakerLock || state.acoustics.speaker_lock_enabled) &&
+                    !state.acoustics.has_enrolled_profile && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-300">
+                        Профіль голосу не створено
+                      </span>
+                    )}
+                </>
+              )}
+              {state.duplex && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
+                  Перебивань (Barge-In):{" "}
+                  <strong className="text-emerald-400">{state.duplex.interruption_count}</strong>
+                  {state.duplex.last_barge_in_recovery_ms !== null && (
+                    <span className="text-slate-400">
+                      ({state.duplex.last_barge_in_recovery_ms} мс)
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label
+            className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
+              state.is_call_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-slate-200">
+                Шумопридушення (Noise Separation)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Приглушує шум авто, клавіатури та фонове оточення.
+              </p>
+            </div>
+            <div className="relative shrink-0">
+              <input
+                type="checkbox"
+                checked={noiseSuppression}
+                onChange={(e) => onToggleNoiseSuppression(e.target.checked)}
+                disabled={state.is_call_active}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+            </div>
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
+              state.is_call_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-slate-200">
+                Захист від сторонніх голосів (Speaker Lock / TV Filter)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Відфільтровує голоси з ТБ та фону за збереженим профілем голосу.
+              </p>
+            </div>
+            <div className="relative shrink-0">
+              <input
+                type="checkbox"
+                checked={speakerLock}
+                onChange={(e) => onToggleSpeakerLock(e.target.checked)}
+                disabled={state.is_call_active}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:absolute after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+            </div>
+          </label>
+
+          <div
+            className={`flex flex-col justify-between gap-2 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 ${
+              state.is_call_active ? "opacity-60" : ""
+            }`}
+          >
+            <label
+              htmlFor="duplex-mode-select"
+              className="text-xs font-medium text-slate-200"
+            >
+              Режим дуплексу (Barge-In)
+            </label>
+            <select
+              id="duplex-mode-select"
+              value={duplexMode}
+              onChange={(e) => onSelectDuplexMode(e.target.value as DuplexMode)}
+              disabled={state.is_call_active}
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed font-medium"
+            >
+              <option value="strict_interpreter">
+                Строгий перекладач (Без перебивання)
+              </option>
+              <option value="natural_full_duplex">
+                Живий Full-Duplex (З Barge-In)
+              </option>
+            </select>
+          </div>
+
+          <label
+            className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
+              state.is_call_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-slate-200">
+                Передача інтонації та емоцій (Paralinguistics)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Відтворює темп, акцент та емоційне забарвлення мовця.
+              </p>
+            </div>
+            <div className="relative shrink-0">
+              <input
+                type="checkbox"
+                checked={prosodyTransfer}
+                onChange={(e) => onToggleProsodyTransfer(e.target.checked)}
+                disabled={state.is_call_active}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+            </div>
+          </label>
+          <label
+            className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors md:col-span-2 ${
+              state.is_call_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-slate-200">
+                Асинхронний глосарій та Action Items (Tools)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Автоматично розпізнає терміни глосарію та фіксує завдання під час дзвінка.
+              </p>
+            </div>
+            <div className="relative shrink-0">
+              <input
+                type="checkbox"
+                checked={enableTools}
+                onChange={(e) => onToggleEnableTools(e.target.checked)}
+                disabled={state.is_call_active}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:absolute after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
+            </div>
+          </label>
+        </div>
       </div>
 
       {/* Main Action Button */}

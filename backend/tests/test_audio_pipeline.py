@@ -275,6 +275,44 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session._tasks, set())
         self.assertTrue(self.session._finished.is_set())
 
+    async def test_model_selection_default_and_override(self):
+        self.assertEqual(self.session.model, 'gemini-4-live-translate')
+        self.assertEqual(self.connect_kwargs.get('model'), 'gemini-4-live-translate')
+
+        custom = GeminiLiveAudioSession(api_key='', model='gemini-3.5-live-translate-preview')
+        self.assertEqual(custom.model, 'gemini-3.5-live-translate-preview')
+        custom.api_key = 'test-placeholder'
+        custom_kwargs = {}
+        fake_custom = FakeLiveSession()
+        def capture_connect(**kwargs):
+            custom_kwargs.update(kwargs)
+            return fake_custom
+        custom.client = SimpleNamespace(aio=SimpleNamespace(live=SimpleNamespace(connect=capture_connect)))
+        queue = AudioInputQueue(16000, 320)
+        task = asyncio.create_task(custom.run(queue))
+        await asyncio.sleep(0)
+        try:
+            self.assertEqual(custom_kwargs.get('model'), 'gemini-3.5-live-translate-preview')
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_live_config_omits_temperature(self):
+        config = self.connect_kwargs.get('config')
+        self.assertIsNotNone(config)
+        self.assertIsNone(config.temperature)
+
+    async def test_leading_silence_frames_do_not_suppress_latency_measurement(self):
+        # Model may emit zero-amplitude PCM frames during initial silence before speech.
+        await self.fake.responses.put(types.LiveServerMessage(server_content=types.LiveServerContent(
+            model_turn=types.Content(parts=[types.Part(inline_data=types.Blob(
+                data=np.zeros(240, dtype=np.int16).tobytes(), mime_type='audio/pcm;rate=24000'))]))))
+        await self.speak(level=1000)
+        await self.fake.respond(np.full(240, 1000, dtype=np.int16), 'translated')
+        await self.wait_for_turns(1)
+        self.assertEqual(self.session.metrics()['send_to_audio']['samples'], 1)
+        self.assertIsNotNone(self.session.measured_latency_ms)
+
 
 class FakeStream:
     def __init__(self, read_gate=None):

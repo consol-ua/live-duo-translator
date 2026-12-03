@@ -11,6 +11,10 @@ from typing import List, Dict, Optional, Callable
 import threading
 from collections import deque
 from audio_support import AudioInputQueue, AudioOverload, PlaybackTiming, StreamingResampler
+from domains.acoustics import AcousticFrontendFilter
+from domains.diarization import OnlineSpeakerTracker
+from domains.evaluation import EvaluationTracker, NoiseMixer, NoiseScenario
+from domains.paralinguistics import ProsodyAnalyzer
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +298,14 @@ class DualChannelAudioEngine:
         self._incoming_playback_running = False
         self._background = AudioStreamBuffer(output_rate, 30)
         self._background_resampler = StreamingResampler(rate, output_rate)
+        self.evaluation_tracker = EvaluationTracker()
+        self.acoustic_filter = AcousticFrontendFilter(
+            sample_rate=rate,
+            reference_wav_path=Path(__file__).parent / "data" / "samples" / "sample_мій_голос_3843.wav",
+        )
+        self.outgoing_prosody = ProsodyAnalyzer(sample_rate=rate)
+        self.incoming_prosody = ProsodyAnalyzer(sample_rate=rate)
+        self.speaker_tracker = OnlineSpeakerTracker(sample_rate=rate)
         self.on_audio_error = None
         self.on_outgoing_playback = None
         self.on_incoming_playback = None
@@ -356,6 +368,10 @@ class DualChannelAudioEngine:
     def set_jitter_buffer_ms(self, ms: int) -> None:
         self.outgoing_playback_buffer.set_jitter_buffer_ms(ms)
         self.incoming_playback_buffer.set_jitter_buffer_ms(ms)
+
+    def configure_acoustics(self, noise_suppression: bool = True, speaker_lock: bool = False) -> None:
+        self.acoustic_filter.configure(noise_suppression=noise_suppression, speaker_lock=speaker_lock)
+        self.acoustic_filter.reset()
 
     def _calculate_rms_db(self, audio_data: np.ndarray) -> float:
         float_data = audio_data.astype(np.float32)
@@ -448,6 +464,9 @@ class DualChannelAudioEngine:
         self.input_overflows = self.output_underflows = 0
         self.incoming_ducking_dsp.current_gain = 1.0
         self.incoming_ducking_dsp.last_voice_activity_time = 0.0
+        self.outgoing_prosody.reset()
+        self.incoming_prosody.reset()
+        self.speaker_tracker.reset()
 
     def start_playback(self, outgoing=False, incoming=False):
         self._outgoing_playback_running = outgoing and self.call_virtual_mic_stream is not None
@@ -732,7 +751,7 @@ class DualChannelAudioEngine:
                 except asyncio.QueueEmpty:
                     break
 
-    async def _capture_loop(self, stream_attr, queue, active, telemetry=None, background=False):
+    async def _capture_loop(self, stream_attr, queue, active, telemetry=None, background=False, apply_acoustics=False, prosody_analyzer=None, speaker_tracker=None):
         loop = asyncio.get_running_loop()
         try:
             while active():
@@ -743,8 +762,15 @@ class DualChannelAudioEngine:
                 # A stop may arrive while read() is in flight. Keep that final
                 # block; the caller waits for capture before sending stream-end.
                 captured_at = time.monotonic() - self.chunk_size / self.rate
-                queue.capture(raw, captured_at)
                 samples = np.frombuffer(raw, dtype=np.int16)
+                if apply_acoustics:
+                    samples = self.acoustic_filter.process(samples)
+                    raw = samples.tobytes()
+                if prosody_analyzer is not None:
+                    prosody_analyzer.process(samples)
+                if speaker_tracker is not None:
+                    speaker_tracker.process(samples)
+                queue.capture(raw, captured_at)
                 if background:
                     converted = self._background_resampler.process(samples)
                     self._background.push(converted)
@@ -761,11 +787,13 @@ class DualChannelAudioEngine:
 
     async def outgoing_process_loop(self):
         await self._capture_loop("my_mic_stream", self.outgoing_input_queue,
-                                 lambda: self.is_call_running, self.outgoing_telemetry_cb)
+                                 lambda: self.is_call_running, self.outgoing_telemetry_cb,
+                                 apply_acoustics=True, prosody_analyzer=self.outgoing_prosody)
 
     async def mic_test_loop(self):
         await self._capture_loop("mic_test_stream", self.outgoing_input_queue,
-                                 lambda: self.is_mic_test_running, self.outgoing_telemetry_cb)
+                                 lambda: self.is_mic_test_running, self.outgoing_telemetry_cb,
+                                 apply_acoustics=True, prosody_analyzer=self.outgoing_prosody)
 
     async def incoming_process_loop(self):
         def telemetry(db):
@@ -773,13 +801,23 @@ class DualChannelAudioEngine:
                 self.incoming_telemetry_cb(db, self.is_incoming_ducking)
         await self._capture_loop("call_input_stream", self.incoming_input_queue,
                                  lambda: self.is_call_running or self.is_dubbing_running,
-                                 telemetry, background=True)
+                                 telemetry, background=True, prosody_analyzer=self.incoming_prosody,
+                                 speaker_tracker=self.speaker_tracker)
         tail = self._background_resampler.process(np.empty(0, dtype=np.int16), last=True)
         self._background.push(tail)
         self._background.flush()
 
-    async def sample_playback_loop(self, sample_filepath: str):
+    async def sample_playback_loop(
+        self,
+        sample_filepath: str,
+        noise_scenario: NoiseScenario = NoiseScenario.NONE,
+        snr_db: float = 10.0,
+        apply_acoustics: bool = False,
+    ):
         """Feed a WAV at absolute real-time deadlines; playback has its own device clock."""
+        mixer = NoiseMixer(sample_rate=self.rate, scenario=noise_scenario, snr_db=snr_db)
+        self.evaluation_tracker.reset()
+        self.evaluation_tracker.configure(scenario=noise_scenario, snr_db=snr_db)
         with wave.open(sample_filepath, "rb") as wf:
             if wf.getframerate() != self.rate or wf.getnchannels() != 1 or wf.getsampwidth() != 2:
                 raise ValueError("Sample must be mono 16-bit PCM at 16 kHz")
@@ -793,8 +831,17 @@ class DualChannelAudioEngine:
                 await asyncio.sleep(max(0.0, capture_at - time.monotonic()))
                 if not self.is_sample_running:
                     break
-                self.incoming_input_queue.capture(raw, capture_at)
                 samples = np.frombuffer(raw, dtype=np.int16)
+                if mixer.scenario != NoiseScenario.NONE:
+                    samples = mixer.mix(samples)
+                    raw = samples.tobytes()
+                else:
+                    mixer.mix(samples)
+                if apply_acoustics:
+                    samples = self.acoustic_filter.process(samples)
+                    raw = samples.tobytes()
+                self.evaluation_tracker.record_frame(mixer.last_signal_rms_db, mixer.last_noise_rms_db)
+                self.incoming_input_queue.capture(raw, capture_at)
                 self._background.push(self._background_resampler.process(samples))
                 self._background.flush()
                 frames_sent += len(samples)

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Copy, Check, Download, Trash2, X, BookOpen, FileText } from "lucide-react";
-import { TranscriptItem } from "../api";
+import { ParalinguisticTag, TranscriptItem } from "../api";
 
 interface TranscriptBoxProps {
   title: string;
@@ -8,6 +8,9 @@ interface TranscriptBoxProps {
   history?: TranscriptItem[];
   placeholder?: string;
   themeColor?: "indigo" | "emerald" | "amber" | "sky";
+  paralinguisticTag?: ParalinguisticTag;
+  speakerId?: string | null;
+  speakerLabel?: string | null;
   onClear?: () => void;
 }
 
@@ -29,12 +32,54 @@ const FONT_SIZE_CLASSES: Record<FontSize, string> = {
 
 const FONT_SIZES: FontSize[] = ["sm", "base", "lg", "xl"];
 
+const PARALINGUISTIC_BADGES: Record<
+  Exclude<ParalinguisticTag, "neutral">,
+  { label: string; className: string }
+> = {
+  urgent: {
+    label: "⚡ Терміново",
+    className: "bg-rose-950/70 text-rose-300 border-rose-700/50",
+  },
+  hesitant: {
+    label: "🤔 Вагання",
+    className: "bg-amber-950/60 text-amber-300 border-amber-700/40",
+  },
+  emphatic: {
+    label: "🔥 Експресивно",
+    className: "bg-indigo-950/70 text-indigo-300 border-indigo-700/50",
+  },
+  calm: {
+    label: "😌 Спокійно",
+    className: "bg-emerald-950/70 text-emerald-300 border-emerald-700/50",
+  },
+};
+
+const SPEAKER_BADGE_STYLES: readonly string[] = [
+  "bg-sky-950/70 text-sky-300 border-sky-700/50",
+  "bg-emerald-950/70 text-emerald-300 border-emerald-700/50",
+  "bg-amber-950/70 text-amber-300 border-amber-700/50",
+  "bg-violet-950/70 text-violet-300 border-violet-700/50",
+  "bg-rose-950/70 text-rose-300 border-rose-700/50",
+  "bg-cyan-950/70 text-cyan-300 border-cyan-700/50",
+];
+
+function getSpeakerBadgeStyle(speakerKey: string): string {
+  let hash = 0;
+  for (let i = 0; i < speakerKey.length; i += 1) {
+    hash = (hash * 31 + speakerKey.charCodeAt(i)) >>> 0;
+  }
+  return SPEAKER_BADGE_STYLES[hash % SPEAKER_BADGE_STYLES.length];
+}
+
 export const TranscriptBox = React.memo<TranscriptBoxProps>(({
   title,
   text,
   history = [],
   placeholder = "Очікування аудіопотоку...",
   themeColor = "indigo",
+  paralinguisticTag,
+  speakerId,
+  speakerLabel,
   onClear,
 }) => {
   const [copied, setCopied] = useState<boolean>(false);
@@ -121,13 +166,21 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
   const fullTextContent = getFullText();
   const wordCount = fullTextContent ? fullTextContent.split(/\s+/).filter(Boolean).length : 0;
   const charCount = fullTextContent.length;
+  const paralinguisticBadge =
+    paralinguisticTag && paralinguisticTag !== "neutral"
+      ? PARALINGUISTIC_BADGES[paralinguisticTag]
+      : null;
+  const trimmedSpeakerLabel = speakerLabel?.trim() || "";
+  const speakerBadgeStyle = trimmedSpeakerLabel
+    ? getSpeakerBadgeStyle(speakerId || trimmedSpeakerLabel)
+    : null;
 
   return (
     <>
       <div className="flex-1 bg-slate-950 border border-slate-800 rounded-lg p-3 flex flex-col min-h-[115px]">
         {/* Header Bar */}
-        <div className="flex items-center justify-between mb-1.5">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between mb-1.5 gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-[11px] font-semibold uppercase tracking-wide ${COLOR_STYLES[themeColor]}`}>
               {title}
             </span>
@@ -135,6 +188,20 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
               <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-medium px-1.5 py-0.2 rounded bg-emerald-950/60 border border-emerald-800/40">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 Live
+              </span>
+            )}
+            {trimmedSpeakerLabel && speakerBadgeStyle && (
+              <span
+                className={`inline-flex items-center text-[10px] font-medium px-2 py-0.5 rounded-full border ${speakerBadgeStyle}`}
+              >
+                {trimmedSpeakerLabel}
+              </span>
+            )}
+            {paralinguisticBadge && (
+              <span
+                className={`inline-flex items-center text-[10px] font-medium px-2 py-0.5 rounded-full border ${paralinguisticBadge.className}`}
+              >
+                {paralinguisticBadge.label}
               </span>
             )}
           </div>
@@ -339,8 +406,11 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
     </>
   );
 }, (prev, next) => {
-  return prev.text === next.text && 
+  return prev.text === next.text &&
          prev.history?.length === next.history?.length &&
          prev.title === next.title &&
-         prev.themeColor === next.themeColor;
+         prev.themeColor === next.themeColor &&
+         prev.paralinguisticTag === next.paralinguisticTag &&
+         prev.speakerId === next.speakerId &&
+         prev.speakerLabel === next.speakerLabel;
 });
