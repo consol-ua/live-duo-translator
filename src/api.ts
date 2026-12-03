@@ -19,7 +19,7 @@ export interface SampleInfo {
 export interface GeminiVoice {
   id: string;
   label: string;
-  gender: "male" | "female";
+  gender: "male" | "female" | "auto";
 }
 
 export interface LogEntry {
@@ -44,6 +44,7 @@ export interface StreamTelemetry {
 }
 
 export interface DualBackendState {
+  model_id?: string;
   is_call_active: boolean;
   is_dubbing_active?: boolean;
   is_testing_active: boolean;
@@ -127,6 +128,8 @@ export interface ChannelLatency {
   receive_to_playback_estimate: LatencySummary;
   send_wait: LatencySummary;
   simulated: boolean;
+  model?: string;
+  voice_mode?: string;
 }
 
 interface QueueMetrics {

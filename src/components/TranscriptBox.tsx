@@ -339,8 +339,15 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
     </>
   );
 }, (prev, next) => {
-  return prev.text === next.text && 
-         prev.history?.length === next.history?.length &&
-         prev.title === next.title &&
-         prev.themeColor === next.themeColor;
+  const prevLen = prev.history?.length ?? 0;
+  const nextLen = next.history?.length ?? 0;
+  const prevLast = prevLen > 0 ? prev.history?.[prevLen - 1]?.text : undefined;
+  const nextLast = nextLen > 0 ? next.history?.[nextLen - 1]?.text : undefined;
+  return (
+    prev.text === next.text &&
+    prevLen === nextLen &&
+    prevLast === nextLast &&
+    prev.title === next.title &&
+    prev.themeColor === next.themeColor
+  );
 });

@@ -5,6 +5,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 import time
+from typing import Optional
 
 import numpy as np
 import soxr
@@ -18,6 +19,7 @@ class AudioOverload(RuntimeError):
 class CapturedAudio:
     data: bytes
     captured_at: float
+    rms: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -46,9 +48,9 @@ class AudioInputQueue(asyncio.Queue):
             self._times.popleft()
         return item
 
-    def capture(self, data: bytes, captured_at: float) -> None:
+    def capture(self, data: bytes, captured_at: float, rms: Optional[float] = None) -> None:
         try:
-            self.put_nowait(CapturedAudio(data, captured_at))
+            self.put_nowait(CapturedAudio(data, captured_at, rms=rms))
         except asyncio.QueueFull as exc:
             raise AudioOverload("Черга Gemini перевищила 5 с. Мовлення не відкидається непомітно; сесію зупинено.") from exc
 

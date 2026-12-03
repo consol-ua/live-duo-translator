@@ -1,8 +1,8 @@
-import React, { useState, useMemo } from "react";
-import { useBackendState } from "./hooks/useBackendState";
+import React, { useState, useMemo, useCallback } from "react";
+import { useAudioMetrics, useLogsAndError, useSessionStatus } from "./hooks/useBackendState";
 import { useAudioDevices } from "./hooks/useAudioDevices";
 import { useSessionControls } from "./hooks/useSessionControls";
-import { SUPPORTED_LANGUAGES } from "./constants";
+import { DEFAULT_JITTER_BUFFER_MS, SUPPORTED_LANGUAGES } from "./constants";
 import { CallView } from "./components/CallView";
 import { DubbingView } from "./components/DubbingView";
 import { TestingView } from "./components/TestingView";
@@ -20,9 +20,20 @@ import {
   RefreshCw,
 } from "lucide-react";
 
+const AudioDiagnosticsSection = React.memo(({ modelId }: { modelId: string }) => {
+  const metrics = useAudioMetrics();
+  if (!metrics) return null;
+  return <AudioDiagnostics metrics={metrics} modelId={modelId} />;
+});
+
+const LogConsoleSection = React.memo(() => {
+  const { logs, last_error } = useLogsAndError();
+  return <LogConsole logs={logs} lastError={last_error} />;
+});
+
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<"call" | "dubbing" | "testing">("call");
-  
+
   const [partnerLang, setPartnerLang] = useState<string>("en");
   const [outgoingVoice, setOutgoingVoice] = useState<string>("Puck");
   const [incomingVoice, setIncomingVoice] = useState<string>("Aoede");
@@ -35,25 +46,108 @@ export const App: React.FC = () => {
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
 
   const [duckingFactor, setDuckingFactor] = useState<number>(0.2);
-  const [jitterBufferMs, setJitterBufferMs] = useState<number>(40);
+  const [jitterBufferMs, setJitterBufferMs] = useState<number>(DEFAULT_JITTER_BUFFER_MS);
 
-  const backendState = useBackendState();
+  const status = useSessionStatus();
   const audioDevices = useAudioDevices();
   const sessionControls = useSessionControls(setDuckingFactor, setJitterBufferMs);
 
-  const handleApiKeyChange = (val: string) => {
+  const isAnySessionActive =
+    status.is_call_active ||
+    status.is_dubbing_active ||
+    status.is_testing_active ||
+    status.is_mic_test_active;
+
+  const handleApiKeyChange = useCallback((val: string) => {
     setApiKey(val);
     localStorage.setItem("GEMINI_API_KEY", val);
-  };
+  }, []);
 
   const partnerLangOption = useMemo(
     () => SUPPORTED_LANGUAGES.find((l) => l.code === partnerLang) || SUPPORTED_LANGUAGES[0],
     [partnerLang]
   );
 
+  const handleToggleCall = useCallback(() => {
+    sessionControls.handleToggleCall({
+      my_mic_index: audioDevices.myMicIndex,
+      call_virtual_mic_index: audioDevices.callVirtualMicIndex,
+      call_input_index: audioDevices.callInputIndex,
+      headphones_index: audioDevices.headphonesIndex,
+      partner_lang: partnerLang,
+      outgoing_voice: outgoingVoice,
+      incoming_voice: incomingVoice,
+      ducking_factor: duckingFactor,
+      jitter_buffer_ms: jitterBufferMs,
+      api_key: apiKey || undefined,
+    });
+  }, [
+    sessionControls,
+    audioDevices.myMicIndex,
+    audioDevices.callVirtualMicIndex,
+    audioDevices.callInputIndex,
+    audioDevices.headphonesIndex,
+    partnerLang,
+    outgoingVoice,
+    incomingVoice,
+    duckingFactor,
+    jitterBufferMs,
+    apiKey,
+  ]);
+
+  const handleToggleDubbing = useCallback(() => {
+    sessionControls.handleToggleDubbing({
+      input_device_index: audioDevices.dubbingInputIndex,
+      headphones_index: audioDevices.headphonesIndex,
+      source_lang: partnerLang,
+      voice_name: dubbingVoice,
+      ducking_factor: duckingFactor,
+      jitter_buffer_ms: jitterBufferMs,
+      api_key: apiKey || undefined,
+    });
+  }, [
+    sessionControls,
+    audioDevices.dubbingInputIndex,
+    audioDevices.headphonesIndex,
+    partnerLang,
+    dubbingVoice,
+    duckingFactor,
+    jitterBufferMs,
+    apiKey,
+  ]);
+
+  const handleToggleSampleTest = useCallback(() => {
+    sessionControls.handleToggleSampleTest({
+      sample_id: selectedSampleId,
+      headphones_index: audioDevices.headphonesIndex,
+      partner_lang: partnerLang,
+      voice_name: sampleVoice,
+      ducking_factor: duckingFactor,
+      jitter_buffer_ms: jitterBufferMs,
+      api_key: apiKey || undefined,
+    });
+  }, [
+    sessionControls,
+    selectedSampleId,
+    audioDevices.headphonesIndex,
+    partnerLang,
+    sampleVoice,
+    duckingFactor,
+    jitterBufferMs,
+    apiKey,
+  ]);
+
+  const handleStartMicTest = useCallback(() => {
+    return sessionControls.handleStartMicTest({
+      mic_index: audioDevices.myMicIndex,
+      partner_lang: partnerLang,
+      voice_name: micTestVoice,
+      api_key: apiKey || undefined,
+    });
+  }, [sessionControls, audioDevices.myMicIndex, partnerLang, micTestVoice, apiKey]);
+
   return (
     <div className="flex flex-col min-h-screen bg-slate-950 text-slate-100 p-6 space-y-6">
-      {/* Global Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
           <h1 className="text-xl font-bold tracking-wide flex items-center gap-2.5">
@@ -61,19 +155,18 @@ export const App: React.FC = () => {
             Gemini Live Duo Translator
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Двосторонній синхронний AI-перекладач для Zoom та Google Meet (gemini-3.5-live-translate)
+            Двосторонній синхронний AI-перекладач для Zoom та Google Meet ({status.model_id})
           </p>
         </div>
 
-        {/* Global Status Indicators */}
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={audioDevices.refreshDevices}
             disabled={
               audioDevices.isRefreshing ||
-              backendState.is_call_active ||
-              backendState.is_dubbing_active
+              status.is_call_active ||
+              status.is_dubbing_active
             }
             title="Оновити список аудіопристроїв (Bluetooth, USB, BlackHole)"
             className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white transition-all disabled:opacity-50"
@@ -89,23 +182,23 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg">
             <span
               className={`inline-block w-2.5 h-2.5 rounded-full ${
-                backendState.is_call_active || backendState.is_dubbing_active
+                status.is_call_active || status.is_dubbing_active
                   ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]"
-                  : backendState.is_testing_active || backendState.is_mic_test_active
+                  : status.is_testing_active || status.is_mic_test_active
                   ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
                   : "bg-slate-600"
               }`}
             />
             <span className="text-xs font-semibold text-slate-300">
-              {backendState.is_stopping
+              {status.is_stopping
                 ? "Завершення перекладу…"
-                : backendState.is_call_active
+                : status.is_call_active
                 ? "Дзвінок активний"
-                : backendState.is_dubbing_active
+                : status.is_dubbing_active
                 ? "Дублювання відео активне"
-                : backendState.is_testing_active
+                : status.is_testing_active
                 ? "Тестування запису"
-                : backendState.is_mic_test_active
+                : status.is_mic_test_active
                 ? "Запис тесту мікрофона"
                 : "В очікуванні"}
             </span>
@@ -113,11 +206,9 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {backendState.audio_metrics && <AudioDiagnostics metrics={backendState.audio_metrics} />}
+      <AudioDiagnosticsSection modelId={status.model_id} />
 
-      {/* Shared Configuration Bar: Partner Language & API Key */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-900/80 border border-slate-800/80 rounded-xl p-4">
-        {/* Partner Language Selection */}
         <div className="space-y-1.5">
           <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
             <Globe className="w-4 h-4 text-indigo-400" />
@@ -126,12 +217,7 @@ export const App: React.FC = () => {
           <select
             value={partnerLang}
             onChange={(e) => setPartnerLang(e.target.value)}
-            disabled={
-              backendState.is_call_active ||
-              backendState.is_dubbing_active ||
-              backendState.is_testing_active ||
-              backendState.is_mic_test_active
-            }
+            disabled={isAnySessionActive}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 font-medium"
           >
             {SUPPORTED_LANGUAGES.map((lang) => (
@@ -142,7 +228,6 @@ export const App: React.FC = () => {
           </select>
         </div>
 
-        {/* Gemini API Key */}
         <div className="space-y-1.5">
           <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
             <span className="flex items-center gap-1.5">
@@ -163,18 +248,12 @@ export const App: React.FC = () => {
             placeholder="Введіть AIzaSy... (або залиште порожнім, якщо є .env)"
             value={apiKey}
             onChange={(e) => handleApiKeyChange(e.target.value)}
-            disabled={
-              backendState.is_call_active ||
-              backendState.is_dubbing_active ||
-              backendState.is_testing_active ||
-              backendState.is_mic_test_active
-            }
+            disabled={isAnySessionActive}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 font-mono"
           />
         </div>
       </div>
 
-      {/* Tab Navigation */}
       <div className="flex border-b border-slate-800 gap-2">
         <button
           onClick={() => setActiveTab("call")}
@@ -213,7 +292,6 @@ export const App: React.FC = () => {
         </button>
       </div>
 
-      {/* Main Tab Content */}
       <main className="space-y-6">
         {activeTab === "call" ? (
           <CallView
@@ -236,22 +314,10 @@ export const App: React.FC = () => {
             onDuckingChange={sessionControls.handleDuckingChange}
             jitterBufferMs={jitterBufferMs}
             onJitterBufferChange={sessionControls.handleJitterBufferChange}
-            state={backendState}
             isLoading={sessionControls.isLoading}
             onRefreshDevices={audioDevices.refreshDevices}
             isRefreshingDevices={audioDevices.isRefreshing}
-            onToggleCall={() => sessionControls.handleToggleCall({
-              my_mic_index: audioDevices.myMicIndex,
-              call_virtual_mic_index: audioDevices.callVirtualMicIndex,
-              call_input_index: audioDevices.callInputIndex,
-              headphones_index: audioDevices.headphonesIndex,
-              partner_lang: partnerLang,
-              outgoing_voice: outgoingVoice,
-              incoming_voice: incomingVoice,
-              ducking_factor: duckingFactor,
-              jitter_buffer_ms: jitterBufferMs,
-              api_key: apiKey || undefined,
-            })}
+            onToggleCall={handleToggleCall}
           />
         ) : activeTab === "dubbing" ? (
           <DubbingView
@@ -269,17 +335,8 @@ export const App: React.FC = () => {
             onDuckingChange={sessionControls.handleDuckingChange}
             jitterBufferMs={jitterBufferMs}
             onJitterBufferChange={sessionControls.handleJitterBufferChange}
-            state={backendState}
             isLoading={sessionControls.isLoading}
-            onToggleDubbing={() => sessionControls.handleToggleDubbing({
-              input_device_index: audioDevices.dubbingInputIndex,
-              headphones_index: audioDevices.headphonesIndex,
-              source_lang: partnerLang,
-              voice_name: dubbingVoice,
-              ducking_factor: duckingFactor,
-              jitter_buffer_ms: jitterBufferMs,
-              api_key: apiKey || undefined,
-            })}
+            onToggleDubbing={handleToggleDubbing}
           />
         ) : (
           <TestingView
@@ -301,34 +358,17 @@ export const App: React.FC = () => {
             onDuckingChange={sessionControls.handleDuckingChange}
             jitterBufferMs={jitterBufferMs}
             onJitterBufferChange={sessionControls.handleJitterBufferChange}
-            state={backendState}
             isLoading={sessionControls.isLoading}
-            onToggleSampleTest={() => sessionControls.handleToggleSampleTest({
-              sample_id: selectedSampleId,
-              headphones_index: audioDevices.headphonesIndex,
-              partner_lang: partnerLang,
-              voice_name: sampleVoice,
-              ducking_factor: duckingFactor,
-              jitter_buffer_ms: jitterBufferMs,
-              api_key: apiKey || undefined,
-            })}
-            onStartMicTest={() => sessionControls.handleStartMicTest({
-              mic_index: audioDevices.myMicIndex,
-              partner_lang: partnerLang,
-              voice_name: micTestVoice,
-              api_key: apiKey || undefined,
-            })}
+            onToggleSampleTest={handleToggleSampleTest}
+            onStartMicTest={handleStartMicTest}
             onStopMicTest={sessionControls.handleStopMicTest}
           />
         )}
 
-        {/* Global Log & Diagnostic Console */}
-        <LogConsole
-          logs={backendState.logs}
-          lastError={backendState.last_error}
-        />
+        <LogConsoleSection />
       </main>
     </div>
   );
 };
+
 export default App;

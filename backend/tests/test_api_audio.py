@@ -71,9 +71,18 @@ class ApiAudioTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get('/metrics')
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()['outgoing_latency']['send_to_audio']['p50_ms'])
+        self.assertEqual(response.json()['outgoing_latency']['model'], 'gemini-4-live-translate')
+        self.assertEqual((await self.client.post('/jitter_buffer', json={'jitter_buffer_ms': 19})).status_code, 422)
         self.assertEqual((await self.client.post('/jitter_buffer', json={'jitter_buffer_ms': 301})).status_code, 422)
+        self.assertEqual((await self.client.post('/jitter_buffer', json={'jitter_buffer_ms': 20})).json(), {'jitter_buffer_ms': 20})
+        self.assertEqual(self.main.audio_engine.outgoing_playback_buffer.jitter_buffer_ms, 20)
         self.assertEqual((await self.client.post('/jitter_buffer', json={'jitter_buffer_ms': 150})).json(), {'jitter_buffer_ms': 150})
         self.assertEqual(self.main.audio_engine.outgoing_playback_buffer.jitter_buffer_ms, 150)
+
+        voices_resp = await self.client.get('/voices')
+        self.assertEqual(voices_resp.status_code, 200)
+        voice_ids = {v['id'] for v in voices_resp.json()['voices']}
+        self.assertIn('auto', voice_ids)
 
     async def test_call_start_stop_restart_and_channel_isolation(self):
         for _ in range(2):

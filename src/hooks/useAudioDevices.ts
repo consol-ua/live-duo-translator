@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { fetchAudioDevices, fetchVoices, fetchSamples, AudioDevice, SampleInfo, GeminiVoice } from '../api';
 import { DEFAULT_VOICES } from '../constants';
+import { detectLoopbackRisk, filterInputDevices, filterOutputDevices } from '../utils/audioRouting';
 
 export interface AudioDeviceState {
   devices: AudioDevice[];
@@ -35,7 +36,6 @@ export function useAudioDevices(): AudioDeviceState {
   const [dubbingInputIndex, setDubbingInputIndex] = useState<number | undefined>();
   const [headphonesIndex, setHeadphonesIndex] = useState<number | undefined>();
 
-  // Track the actual device names to preserve selections across device list re-indexing
   const selectedNamesRef = useRef<{
     myMic?: string;
     callVirtualMic?: string;
@@ -45,10 +45,9 @@ export function useAudioDevices(): AudioDeviceState {
   }>({});
 
   const applyDeviceSelection = useCallback((devs: AudioDevice[]): void => {
-    const inputs = devs.filter((d) => d.max_input_channels > 0);
-    const outputs = devs.filter((d) => d.max_output_channels > 0);
+    const inputs = filterInputDevices(devs);
+    const outputs = filterOutputDevices(devs);
 
-    // Helper to identify Bluetooth or external headsets/headphones
     const isBluetoothOrExternal = (name: string): boolean => {
       const lower = name.toLowerCase();
       return (
@@ -60,7 +59,6 @@ export function useAudioDevices(): AudioDeviceState {
       );
     };
 
-    // 1. My Mic
     let myMic = inputs.find((d) => d.name === selectedNamesRef.current.myMic);
     if (!myMic) {
       myMic = inputs.find((d) => !d.name.toLowerCase().includes("blackhole")) || inputs[0];
@@ -70,7 +68,6 @@ export function useAudioDevices(): AudioDeviceState {
       selectedNamesRef.current.myMic = myMic.name;
     }
 
-    // 2. Virtual Mic (BlackHole 2ch output)
     let virtualMic = outputs.find((d) => d.name === selectedNamesRef.current.callVirtualMic);
     if (!virtualMic) {
       const blackhole2chOut = outputs.find((d) => d.name.toLowerCase().includes("blackhole 2ch"));
@@ -82,7 +79,6 @@ export function useAudioDevices(): AudioDeviceState {
       selectedNamesRef.current.callVirtualMic = virtualMic.name;
     }
 
-    // 3. Call Input (BlackHole 16ch input)
     let callInput = inputs.find((d) => d.name === selectedNamesRef.current.callInput);
     if (!callInput) {
       const blackhole16chIn = inputs.find((d) => d.name.toLowerCase().includes("blackhole 16ch"));
@@ -104,7 +100,6 @@ export function useAudioDevices(): AudioDeviceState {
       selectedNamesRef.current.callInput = callInput.name;
     }
 
-    // 4. Dubbing Input
     let dubbingIn = inputs.find((d) => d.name === selectedNamesRef.current.dubbingInput);
     if (!dubbingIn) {
       dubbingIn =
@@ -117,11 +112,9 @@ export function useAudioDevices(): AudioDeviceState {
       selectedNamesRef.current.dubbingInput = dubbingIn.name;
     }
 
-    // 5. Headphones (Output)
     const bluetoothOutput = outputs.find((d) => isBluetoothOrExternal(d.name));
     let headphones = outputs.find((d) => d.name === selectedNamesRef.current.headphones);
 
-    // If no previous selection, or if the previously selected was built-in speakers and now a Bluetooth device is connected, prefer Bluetooth:
     if (!headphones) {
       headphones = bluetoothOutput || outputs.find((d) => !d.name.toLowerCase().includes("blackhole")) || outputs[0];
     } else if (bluetoothOutput && !isBluetoothOrExternal(headphones.name)) {
@@ -158,7 +151,6 @@ export function useAudioDevices(): AudioDeviceState {
     );
   }, [applyDeviceSelection]);
 
-  // Automatically refresh devices when window gains focus (e.g. user paired Bluetooth in macOS settings and returned)
   useEffect(() => {
     const handleFocus = () => {
       refreshDevices();
@@ -199,33 +191,22 @@ export function useAudioDevices(): AudioDeviceState {
     if (d) selectedNamesRef.current.headphones = d.name;
   }, [devices]);
 
-  const inputDevices = useMemo(() => devices.filter(d => d.max_input_channels > 0), [devices]);
-  const outputDevices = useMemo(() => devices.filter(d => d.max_output_channels > 0), [devices]);
+  const inputDevices = useMemo(() => filterInputDevices(devices), [devices]);
+  const outputDevices = useMemo(() => filterOutputDevices(devices), [devices]);
 
-  const selectedVirtualMic = useMemo(() => outputDevices.find((d) => d.index === callVirtualMicIndex), [outputDevices, callVirtualMicIndex]);
-  const selectedCallInput = useMemo(() => inputDevices.find((d) => d.index === callInputIndex), [inputDevices, callInputIndex]);
+  const selectedVirtualMic = useMemo(
+    () => outputDevices.find((d) => d.index === callVirtualMicIndex),
+    [outputDevices, callVirtualMicIndex]
+  );
+  const selectedCallInput = useMemo(
+    () => inputDevices.find((d) => d.index === callInputIndex),
+    [inputDevices, callInputIndex]
+  );
 
-  const isLoopbackRisk = useMemo(() => {
-    if (!selectedVirtualMic || !selectedCallInput) return false;
-    const outName = selectedVirtualMic.name.toLowerCase();
-    const inName = selectedCallInput.name.toLowerCase();
-
-    if (outName === inName) return true;
-    if (outName.includes("blackhole 2ch") && inName.includes("blackhole 2ch")) return true;
-    if (outName.includes("blackhole 16ch") && inName.includes("blackhole 16ch")) return true;
-    if (outName.includes("blackhole 64ch") && inName.includes("blackhole 64ch")) return true;
-    if (
-      outName.includes("blackhole") &&
-      inName.includes("blackhole") &&
-      !outName.includes("16ch") &&
-      !inName.includes("16ch") &&
-      !outName.includes("64ch") &&
-      !inName.includes("64ch")
-    ) {
-      return true;
-    }
-    return false;
-  }, [selectedVirtualMic, selectedCallInput]);
+  const isLoopbackRisk = useMemo(
+    () => detectLoopbackRisk(selectedVirtualMic, selectedCallInput),
+    [selectedVirtualMic, selectedCallInput]
+  );
 
   return {
     devices,

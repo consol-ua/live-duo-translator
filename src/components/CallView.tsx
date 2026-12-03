@@ -1,20 +1,21 @@
 import React, { useMemo } from "react";
-import { AudioDevice, DualBackendState, GeminiVoice } from "../api";
+import { AudioDevice, GeminiVoice } from "../api";
+import { useChannelTelemetry, useSessionStatus } from "../hooks/useBackendState";
+import { detectLoopbackRisk, filterInputDevices, filterOutputDevices } from "../utils/audioRouting";
+import { DeviceSelect } from "./shared/DeviceSelect";
+import { DspControls } from "./shared/DspControls";
+import { VoiceSelect } from "./shared/VoiceSelect";
 import { VuMeter } from "./VuMeter";
 import { TranscriptBox } from "./TranscriptBox";
 import { SetupGuide } from "./SetupGuide";
 import {
   Mic,
   Volume2,
-  VolumeX,
   Play,
   Square,
   ArrowRight,
   PhoneForwarded,
-  Sliders,
-  Sparkles,
   AlertTriangle,
-  RefreshCw,
 } from "lucide-react";
 
 interface CallViewProps {
@@ -37,12 +38,82 @@ interface CallViewProps {
   onDuckingChange: (factor: number) => void;
   jitterBufferMs: number;
   onJitterBufferChange: (ms: number) => void;
-  state: DualBackendState;
   isLoading: boolean;
   onToggleCall: () => void;
   onRefreshDevices?: () => void;
   isRefreshingDevices?: boolean;
 }
+
+const OutgoingLiveChannel = React.memo(({
+  partnerLangLabel,
+  outgoingVoice,
+}: {
+  partnerLangLabel: string;
+  outgoingVoice: string;
+}) => {
+  const telemetry = useChannelTelemetry("outgoing");
+  return (
+    <>
+      <VuMeter
+        label="Рівень мого мікрофона"
+        volumeDb={telemetry.volume_db}
+        activeColorClass="bg-indigo-500"
+      />
+      <div className="space-y-2.5 flex-1 flex flex-col pt-2 border-t border-slate-800/80">
+        <TranscriptBox
+          title="Що я сказав (Українська)"
+          text={telemetry.stt_text}
+          history={telemetry.stt_history}
+          placeholder="Говоріть у мікрофон українською..."
+          themeColor="indigo"
+        />
+        <TranscriptBox
+          title={`Переклад у Zoom (${partnerLangLabel}) [${outgoingVoice}]`}
+          text={telemetry.translated_text}
+          history={telemetry.translated_history}
+          placeholder="Синхронний AI-переклад транслюватиметься сюди..."
+          themeColor="sky"
+        />
+      </div>
+    </>
+  );
+});
+
+const IncomingLiveChannel = React.memo(({
+  partnerLangLabel,
+  incomingVoice,
+}: {
+  partnerLangLabel: string;
+  incomingVoice: string;
+}) => {
+  const telemetry = useChannelTelemetry("incoming");
+  return (
+    <>
+      <VuMeter
+        label="Рівень звуку дзвінка"
+        volumeDb={telemetry.volume_db}
+        isDucking={telemetry.is_ducking}
+        activeColorClass="bg-emerald-500"
+      />
+      <div className="space-y-2.5 flex-1 flex flex-col pt-2 border-t border-slate-800/80">
+        <TranscriptBox
+          title={`Що каже співрозмовник (${partnerLangLabel})`}
+          text={telemetry.stt_text}
+          history={telemetry.stt_history}
+          placeholder="Очікування звуку зі співрозмовника..."
+          themeColor="amber"
+        />
+        <TranscriptBox
+          title={`Переклад у навушниках (Українська) [${incomingVoice}]`}
+          text={telemetry.translated_text}
+          history={telemetry.translated_history}
+          placeholder="Український голос та переклад з'являться тут..."
+          themeColor="emerald"
+        />
+      </div>
+    </>
+  );
+});
 
 export const CallView = React.memo<CallViewProps>(({
   devices,
@@ -64,47 +135,33 @@ export const CallView = React.memo<CallViewProps>(({
   onDuckingChange,
   jitterBufferMs,
   onJitterBufferChange,
-  state,
   isLoading,
   onToggleCall,
   onRefreshDevices,
   isRefreshingDevices,
 }) => {
-  const inputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_input_channels > 0), [devices]);
-  const outputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_output_channels > 0), [devices]);
+  const status = useSessionStatus();
+  const inputDevices = useMemo(() => filterInputDevices(devices), [devices]);
+  const outputDevices = useMemo(() => filterOutputDevices(devices), [devices]);
 
-  const selectedVirtualMic = useMemo(() => outputDevices.find((d) => d.index === callVirtualMicIndex), [outputDevices, callVirtualMicIndex]);
-  const selectedCallInput = useMemo(() => inputDevices.find((d) => d.index === callInputIndex), [inputDevices, callInputIndex]);
+  const selectedVirtualMic = useMemo(
+    () => outputDevices.find((d) => d.index === callVirtualMicIndex),
+    [outputDevices, callVirtualMicIndex]
+  );
+  const selectedCallInput = useMemo(
+    () => inputDevices.find((d) => d.index === callInputIndex),
+    [inputDevices, callInputIndex]
+  );
 
-  // Detect whether the same virtual driver is used for both outgoing virtual mic and incoming call sound
-  const isLoopbackRisk = useMemo(() => {
-    if (!selectedVirtualMic || !selectedCallInput) return false;
-    const outName = selectedVirtualMic.name.toLowerCase();
-    const inName = selectedCallInput.name.toLowerCase();
-
-    if (outName === inName) return true;
-    if (outName.includes("blackhole 2ch") && inName.includes("blackhole 2ch")) return true;
-    if (outName.includes("blackhole 16ch") && inName.includes("blackhole 16ch")) return true;
-    if (outName.includes("blackhole 64ch") && inName.includes("blackhole 64ch")) return true;
-    if (
-      outName.includes("blackhole") &&
-      inName.includes("blackhole") &&
-      !outName.includes("16ch") &&
-      !inName.includes("16ch") &&
-      !outName.includes("64ch") &&
-      !inName.includes("64ch")
-    ) {
-      return true;
-    }
-    return false;
-  }, [selectedVirtualMic, selectedCallInput]);
+  const isLoopbackRisk = useMemo(
+    () => detectLoopbackRisk(selectedVirtualMic, selectedCallInput),
+    [selectedVirtualMic, selectedCallInput]
+  );
 
   return (
     <div className="space-y-6">
-      {/* Interactive Setup Guide */}
       <SetupGuide />
 
-      {/* Loopback Feedback Conflict Warning */}
       {isLoopbackRisk && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3 text-rose-200 shadow-sm animate-pulse-subtle">
           <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
@@ -122,7 +179,6 @@ export const CallView = React.memo<CallViewProps>(({
         </div>
       )}
 
-      {/* 2 Duplex Channels Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Channel 1: Outgoing (Me -> Zoom/Meet) */}
         <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm space-y-4 flex flex-col">
@@ -145,95 +201,44 @@ export const CallView = React.memo<CallViewProps>(({
             </span>
           </div>
 
-          {/* Device & Voice Controls */}
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Mic className="w-3.5 h-3.5 text-indigo-400" />
-                  Мій мікрофон
-                </label>
-                <select
-                  value={myMicIndex}
-                  onChange={(e) => onSelectMyMic(Number(e.target.value))}
-                  disabled={state.is_call_active}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
-                >
-                  {inputDevices.map((d) => (
-                    <option key={d.index} value={d.index}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                  Голос для Zoom (AI)
-                </label>
-                <select
-                  value={outgoingVoice}
-                  onChange={(e) => onSelectOutgoingVoice(e.target.value)}
-                  disabled={state.is_call_active}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 font-medium"
-                >
-                  {voices.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <DeviceSelect
+                label="Мій мікрофон"
+                icon={<Mic className="w-3.5 h-3.5 text-indigo-400" />}
+                devices={inputDevices}
+                value={myMicIndex}
+                onChange={onSelectMyMic}
+                disabled={status.is_call_active}
+                accentColor="indigo"
+              />
+              <VoiceSelect
+                label="Голос для Zoom (AI)"
+                voices={voices}
+                value={outgoingVoice}
+                onChange={onSelectOutgoingVoice}
+                disabled={status.is_call_active}
+                accentColor="indigo"
+              />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                <PhoneForwarded className="w-3.5 h-3.5 text-indigo-400" />
-                Віртуальний мікрофон для Zoom/Meet (BlackHole)
-              </label>
-              <select
-                value={callVirtualMicIndex}
-                onChange={(e) => onSelectCallVirtualMic(Number(e.target.value))}
-                disabled={state.is_call_active}
-                className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
-              >
-                <option value="">-- Без виходу (лише транскрипт) --</option>
-                {outputDevices.map((d) => (
-                  <option key={d.index} value={d.index}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-              <p className="text-[10px] text-slate-500 italic">
-                * У Zoom або Meet виберіть цей віртуальний пристрій як свій мікрофон.
-              </p>
-            </div>
-
-            <VuMeter
-              label="Рівень мого мікрофона"
-              volumeDb={state.outgoing.volume_db}
-              activeColorClass="bg-indigo-500"
+            <DeviceSelect
+              label="Віртуальний мікрофон для Zoom/Meet (BlackHole)"
+              icon={<PhoneForwarded className="w-3.5 h-3.5 text-indigo-400" />}
+              devices={outputDevices}
+              value={callVirtualMicIndex}
+              onChange={onSelectCallVirtualMic}
+              disabled={status.is_call_active}
+              accentColor="indigo"
+              emptyOptionLabel="-- Без виходу (лише транскрипт) --"
+              helperText="* У Zoom або Meet виберіть цей віртуальний пристрій як свій мікрофон."
             />
           </div>
 
-          {/* Transcripts */}
-          <div className="space-y-2.5 flex-1 flex flex-col pt-2 border-t border-slate-800/80">
-            <TranscriptBox
-              title="Що я сказав (Українська)"
-              text={state.outgoing.stt_text}
-              history={state.outgoing.stt_history}
-              placeholder="Говоріть у мікрофон українською..."
-              themeColor="indigo"
-            />
-            <TranscriptBox
-              title={`Переклад у Zoom (${partnerLangLabel}) [${outgoingVoice}]`}
-              text={state.outgoing.translated_text}
-              history={state.outgoing.translated_history}
-              placeholder="Синхронний AI-переклад транслюватиметься сюди..."
-              themeColor="sky"
-            />
-          </div>
+          <OutgoingLiveChannel
+            partnerLangLabel={partnerLangLabel}
+            outgoingVoice={outgoingVoice}
+          />
         </section>
 
         {/* Channel 2: Incoming (Zoom/Meet -> Headphones) */}
@@ -257,166 +262,68 @@ export const CallView = React.memo<CallViewProps>(({
             </span>
           </div>
 
-          {/* Device Controls */}
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                  Вхід звуку із Zoom (BlackHole)
-                </label>
-                <select
-                  value={callInputIndex}
-                  onChange={(e) => onSelectCallInput(Number(e.target.value))}
-                  disabled={state.is_call_active}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                >
-                  {inputDevices.map((d) => (
-                    <option key={d.index} value={d.index}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                  Голос у навушники (AI)
-                </label>
-                <select
-                  value={incomingVoice}
-                  onChange={(e) => onSelectIncomingVoice(e.target.value)}
-                  disabled={state.is_call_active}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 disabled:opacity-50 font-medium"
-                >
-                  {voices.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <DeviceSelect
+                label="Вхід звуку із Zoom (BlackHole)"
+                icon={<Mic className="w-3.5 h-3.5 text-emerald-400" />}
+                devices={inputDevices}
+                value={callInputIndex}
+                onChange={onSelectCallInput}
+                disabled={status.is_call_active}
+                accentColor="emerald"
+              />
+              <VoiceSelect
+                label="Голос у навушники (AI)"
+                voices={voices}
+                value={incomingVoice}
+                onChange={onSelectIncomingVoice}
+                disabled={status.is_call_active}
+                accentColor="emerald"
+              />
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                  Мої навушники / динаміки (вихід перекладу)
-                </label>
-                {onRefreshDevices && (
-                  <button
-                    type="button"
-                    onClick={onRefreshDevices}
-                    disabled={isRefreshingDevices || state.is_call_active}
-                    className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 transition-colors disabled:opacity-50"
-                    title="Оновити список аудіопристроїв"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isRefreshingDevices ? "animate-spin text-emerald-400" : ""}`} />
-                    <span>{isRefreshingDevices ? "Пошук…" : "Оновити"}</span>
-                  </button>
-                )}
-              </div>
-              <select
-                value={headphonesIndex}
-                onChange={(e) => onSelectHeadphones(Number(e.target.value))}
-                disabled={state.is_call_active}
-                className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              >
-                {outputDevices.map((d) => (
-                  <option key={d.index} value={d.index}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* DSP Controls: Ducking & Jitter Buffer */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-800">
-              <div className="space-y-1">
-                <div className="flex justify-between items-center">
-                  <label className="text-[11px] font-medium text-slate-300 flex items-center gap-1">
-                    <VolumeX className="w-3 h-3 text-emerald-400" />
-                    Приглушення (Ducking)
-                  </label>
-                  <span className="text-[11px] font-mono font-semibold text-emerald-400">
-                    {Math.round(duckingFactor * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0.0"
-                  max="1.0"
-                  step="0.05"
-                  value={duckingFactor}
-                  onChange={(e) => onDuckingChange(parseFloat(e.target.value))}
-                  className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex justify-between items-center">
-                  <label className="text-[11px] font-medium text-slate-300 flex items-center gap-1">
-                    <Sliders className="w-3 h-3 text-indigo-400" />
-                    Згладжування (Jitter)
-                  </label>
-                  <span className="text-[11px] font-mono font-semibold text-indigo-400">
-                    {jitterBufferMs} мс
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="40"
-                  max="300"
-                  step="10"
-                  value={jitterBufferMs}
-                  onChange={(e) => onJitterBufferChange(parseInt(e.target.value, 10))}
-                  className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                />
-              </div>
-            </div>
-
-            <VuMeter
-              label="Рівень звуку дзвінка"
-              volumeDb={state.incoming.volume_db}
-              isDucking={state.incoming.is_ducking}
-              activeColorClass="bg-emerald-500"
+            <DeviceSelect
+              label="Мої навушники / динаміки (вихід перекладу)"
+              icon={<Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
+              devices={outputDevices}
+              value={headphonesIndex}
+              onChange={onSelectHeadphones}
+              disabled={status.is_call_active}
+              accentColor="emerald"
+              onRefresh={onRefreshDevices}
+              isRefreshing={isRefreshingDevices}
             />
+
+            <div className="pt-1 border-t border-slate-800">
+              <DspControls
+                duckingFactor={duckingFactor}
+                onDuckingChange={onDuckingChange}
+                jitterBufferMs={jitterBufferMs}
+                onJitterBufferChange={onJitterBufferChange}
+                variant="compact"
+              />
+            </div>
           </div>
 
-          {/* Transcripts */}
-          <div className="space-y-2.5 flex-1 flex flex-col pt-2 border-t border-slate-800/80">
-            <TranscriptBox
-              title={`Що каже співрозмовник (${partnerLangLabel})`}
-              text={state.incoming.stt_text}
-              history={state.incoming.stt_history}
-              placeholder="Очікування звуку зі співрозмовника..."
-              themeColor="amber"
-            />
-            <TranscriptBox
-              title={`Переклад у навушниках (Українська) [${incomingVoice}]`}
-              text={state.incoming.translated_text}
-              history={state.incoming.translated_history}
-              placeholder="Український голос та переклад з'являться тут..."
-              themeColor="emerald"
-            />
-          </div>
+          <IncomingLiveChannel
+            partnerLangLabel={partnerLangLabel}
+            incomingVoice={incomingVoice}
+          />
         </section>
       </div>
 
-      {/* Main Action Button */}
       <div className="flex justify-center pt-2">
         <button
           onClick={onToggleCall}
-          disabled={isLoading || state.is_testing_active || state.is_mic_test_active}
+          disabled={isLoading || status.is_testing_active || status.is_mic_test_active}
           className={`w-full max-w-md py-3.5 px-6 rounded-xl font-semibold text-sm flex items-center justify-center gap-2.5 shadow-lg transition-all ${
-            state.is_call_active
+            status.is_call_active
               ? "bg-rose-600 hover:bg-rose-500 text-white shadow-rose-900/40"
               : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-900/40"
           } disabled:opacity-50 disabled:cursor-not-allowed`}
         >
-          {state.is_call_active ? (
+          {status.is_call_active ? (
             <>
               <Square className="w-5 h-5" /> Зупинити синхронний дзвінок
             </>
@@ -430,4 +337,3 @@ export const CallView = React.memo<CallViewProps>(({
     </div>
   );
 });
-

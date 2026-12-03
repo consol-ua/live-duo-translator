@@ -16,11 +16,14 @@ from google.genai import live, types
 from ai_pipeline import GeminiLiveAudioSession
 from audio_engine import AudioStreamBuffer, DualChannelAudioEngine
 from audio_support import AudioInputQueue, AudioOverload, CapturedAudio, PlaybackTiming, StreamingResampler
+from config import GEMINI_LIVE_MODEL, VOICE_AUTO_ID
+from dsp import SmartDuckingDSP
+from state import TranscriptAccumulator
 
 
 class BufferTests(unittest.TestCase):
     def test_requested_jitter_threshold_and_short_final_turn(self):
-        for target in (40, 75, 150, 300):
+        for target in (20, 30, 40, 75, 150, 300):
             with self.subTest(target=target):
                 buffer = AudioStreamBuffer(16000, target)
                 count = target * 16
@@ -33,6 +36,52 @@ class BufferTests(unittest.TestCase):
         buffer.push(expected)
         buffer.flush()
         np.testing.assert_array_equal(buffer.pop(320)[:100], expected)
+
+    def test_pause_aware_recovery_resets_after_natural_pause(self):
+        with patch('dsp.time.monotonic') as mock_now:
+            mock_now.return_value = 100.0
+            buffer = AudioStreamBuffer(16000, 30)
+            buffer.push(np.ones(480, dtype=np.int16))
+            buffer.pop(480)
+            # Trigger short underrun at t=100.0 -> recovery bumps to 50 ms
+            buffer.pop(320)
+            self.assertEqual(buffer.snapshot()['target_ms'], 50)
+            # Short jitter gap (< 0.55s) at t=100.2 preserves elevated recovery
+            mock_now.return_value = 100.2
+            buffer.push(np.ones(800, dtype=np.int16))
+            self.assertEqual(buffer.snapshot()['target_ms'], 50)
+            buffer.pop(800)
+            # Another underrun at t=100.3 -> recovery bumps to 70 ms
+            mock_now.return_value = 100.3
+            buffer.pop(320)
+            self.assertEqual(buffer.snapshot()['target_ms'], 70)
+            # Natural inter-phrase pause (>= 0.55s) at t=101.0 resets recovery back to 30 ms
+            mock_now.return_value = 101.0
+            buffer.push(np.ones(480, dtype=np.int16))
+            self.assertEqual(buffer.snapshot()['target_ms'], 30)
+
+    def test_smart_ducking_fast_paths_and_transcript_accumulator(self):
+        dsp = SmartDuckingDSP(sample_rate=24000, ducking_factor=0.2, attack_ms=25.0, hold_ms=100.0, release_ms=100.0)
+        bg = np.full(480, 1000, dtype=np.int16)
+        # Idle pass-through fast path returns background untouched
+        out, active = dsp.process(bg, None)
+        self.assertFalse(active)
+        np.testing.assert_array_equal(out, bg)
+        # Voiceover engages ducking
+        vo = np.full(480, 500, dtype=np.int16)
+        ducked, active = dsp.process(bg, vo)
+        self.assertTrue(active)
+        self.assertLess(np.mean(ducked), np.mean(bg) + 500)
+
+        acc = TranscriptAccumulator()
+        history = []
+        self.assertEqual(acc.push(history, 'Привіт, як'), 'Привіт, як')
+        self.assertEqual(acc.push(history, ' справи?'), 'Привіт, як справи?')
+        self.assertEqual(acc.push(history, ' Все чудово.'), 'Все чудово.')
+        self.assertEqual(len(history), 2)
+        acc.complete_turn()
+        self.assertEqual(acc.push(history, 'Дякую!'), 'Дякую!')
+        self.assertEqual(len(history), 3)
 
     def test_packet_boundaries_preserve_every_sample(self):
         buffer = AudioStreamBuffer(24000)
@@ -262,10 +311,42 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.errors[0][1], 'SESSION_ERROR')
 
     async def test_live_config_disables_interruption(self):
+        self.assertEqual(self.connect_kwargs.get('model'), GEMINI_LIVE_MODEL)
+        self.assertEqual(self.session.client._api_client._http_options.api_version, 'v1beta') if hasattr(self.session.client, '_api_client') else None
         config = self.connect_kwargs.get('config')
         self.assertIsNotNone(config)
         self.assertIsNotNone(config.realtime_input_config)
         self.assertEqual(config.realtime_input_config.activity_handling, types.ActivityHandling.NO_INTERRUPTION)
+        self.assertIsNotNone(config.realtime_input_config.automatic_activity_detection)
+        self.assertEqual(
+            config.realtime_input_config.automatic_activity_detection.start_of_speech_sensitivity,
+            types.StartSensitivity.START_SENSITIVITY_HIGH,
+        )
+        self.assertIsNotNone(config.context_window_compression)
+        self.assertIsNotNone(config.session_resumption)
+        self.assertIsNotNone(config.speech_config)
+
+    async def test_auto_voice_omits_speech_config_and_v1beta_client_init(self):
+        auto_session = GeminiLiveAudioSession(api_key='test-placeholder', voice_name=VOICE_AUTO_ID)
+        self.assertEqual(auto_session.client._api_client._http_options.api_version, 'v1beta')
+        auto_cfg = auto_session._build_live_config()
+        self.assertIsNone(auto_cfg.speech_config)
+        self.assertEqual(auto_session.metrics()['voice_mode'], 'clone')
+        self.assertEqual(auto_session.metrics()['model'], GEMINI_LIVE_MODEL)
+
+    async def test_continuous_stream_idle_tail_finishes_without_turn_complete(self):
+        self.session.idle_drain_tail_s = 0.05
+        await self.speak()
+        await self.fake.responses.put(types.LiveServerMessage(server_content=types.LiveServerContent(
+            model_turn=types.Content(parts=[types.Part(inline_data=types.Blob(
+                data=np.ones(240, dtype=np.int16).tobytes(), mime_type='audio/pcm;rate=24000'))]))))
+        async with asyncio.timeout(1):
+            while not self.audio:
+                await asyncio.sleep(0.01)
+        result = await asyncio.wait_for(self.session.finish(self.queue, timeout=2.0), 1.5)
+        self.assertTrue(result)
+        self.assertTrue(self.session.is_turn_complete)
+        self.assertEqual(self.errors, [])
 
     async def test_cancellation_leaves_no_workers(self):
         await self.speak()

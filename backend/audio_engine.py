@@ -1,230 +1,30 @@
+"""Multi-channel PyAudio engine for bidirectional translation, dubbing, and testing."""
 from __future__ import annotations
+
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import logging
 import os
-import wave
-import time
 from pathlib import Path
+import threading
+import time
+from typing import Callable, Dict, List, Optional
+import wave
+
 import numpy as np
 import pyaudio
-import logging
-from typing import List, Dict, Optional, Callable
-import threading
-from collections import deque
-from audio_support import AudioInputQueue, AudioOverload, PlaybackTiming, StreamingResampler
+
+from audio_support import AudioInputQueue, PlaybackTiming, StreamingResampler
+from config import DEFAULT_JITTER_BUFFER_MS
+from dsp import AudioStreamBuffer, SmartDuckingDSP
 
 logger = logging.getLogger(__name__)
 
-
-class AudioStreamBuffer:
-    """FIFO with explicit startup/recovery targets; never discard translated samples."""
-    def __init__(self, sample_rate: int = 24000, jitter_buffer_ms: int = 40):
-        self.sample_rate = sample_rate
-        self.jitter_buffer_ms = max(30, min(300, jitter_buffer_ms))
-        self.recovery_ms = self.jitter_buffer_ms
-        self._chunks = deque()
-        self._total_samples = 0
-        self._is_buffering = True
-        self._turn_ended = True
-        self._was_playing = False
-        self._last_adaptation = time.monotonic()
-        self.underruns = 0
-        self._lock = threading.Lock()
-
-    def set_jitter_buffer_ms(self, ms: int) -> None:
-        with self._lock:
-            self.jitter_buffer_ms = max(30, min(300, ms))
-            self.recovery_ms = self.jitter_buffer_ms
-
-    @property
-    def target_buffer_samples(self) -> int:
-        return int(self.sample_rate * self.recovery_ms / 1000)
-
-    def push(self, samples: np.ndarray, timing: Optional[PlaybackTiming] = None) -> None:
-        if not len(samples):
-            return
-        with self._lock:
-            if self._total_samples + len(samples) > self.sample_rate * 15:
-                raise AudioOverload("Буфер перекладу перевищив 15 с; відтворення не встигає за потоком.")
-            now = time.monotonic()
-            self._chunks.append((samples.copy(), timing, now))
-            self._total_samples += len(samples)
-            self._turn_ended = False
-            # Reduce recovery cushion only after a stable ten-second interval.
-            if now - self._last_adaptation >= 10:
-                self.recovery_ms = max(self.jitter_buffer_ms, self.recovery_ms - 10)
-                self._last_adaptation = now
-
-    def pop_with_timing(self, num_samples: int):
-        with self._lock:
-            if not self._total_samples:
-                if self._was_playing and not self._turn_ended:
-                    self.underruns += 1
-                    self.recovery_ms = min(300, self.recovery_ms + 20)
-                    self._last_adaptation = time.monotonic()
-                self._was_playing = False
-                self._is_buffering = True
-                return None, []
-            if self._is_buffering and not self._turn_ended:
-                if self._total_samples < self.target_buffer_samples:
-                    return None, []
-            self._is_buffering = False
-            self._was_playing = True
-            output = np.zeros(num_samples, dtype=np.int16)
-            written = 0
-            timings = []
-            while written < num_samples and self._chunks:
-                chunk, timing, received_at = self._chunks.popleft()
-                count = min(len(chunk), num_samples - written)
-                output[written:written + count] = chunk[:count]
-                if timing is not None:
-                    timings.append(timing)
-                written += count
-                self._total_samples -= count
-                if count < len(chunk):
-                    self._chunks.appendleft((chunk[count:], None, received_at))
-            if written < num_samples and not self._turn_ended:
-                self.underruns += 1
-                self.recovery_ms = min(300, self.recovery_ms + 20)
-                self._last_adaptation = time.monotonic()
-                self._is_buffering = True
-                self._was_playing = False
-            return output, timings
-
-    def pop(self, num_samples: int) -> Optional[np.ndarray]:
-        return self.pop_with_timing(num_samples)[0]
-
-    def flush(self) -> None:
-        with self._lock:
-            self._turn_ended = True
-            self._is_buffering = False
-
-    def clear(self) -> None:
-        with self._lock:
-            self._chunks.clear()
-            self._total_samples = 0
-            self._is_buffering = True
-            self._turn_ended = True
-            self._was_playing = False
-
-    def reset(self) -> None:
-        self.clear()
-        self.underruns = 0
-        self.recovery_ms = self.jitter_buffer_ms
-        self._last_adaptation = time.monotonic()
-
-    def has_audio(self) -> bool:
-        with self._lock:
-            return self._total_samples > 0
-
-    def snapshot(self) -> dict:
-        with self._lock:
-            age = (time.monotonic() - self._chunks[0][2]) * 1000 if self._chunks else 0.0
-            return {"queued_ms": round(self._total_samples * 1000 / self.sample_rate, 1),
-                    "oldest_ms": round(age, 1), "target_ms": self.recovery_ms,
-                    "underruns": self.underruns, "overloaded": age > 1000}
-
-
-class SmartDuckingDSP:
-    """
-    Sidechain compression with smooth attack, hold time, and release curves.
-    Prevents volume pumping and audio popping between words.
-    """
-
-    def __init__(
-        self,
-        sample_rate: int = 16000,
-        ducking_factor: float = 0.2,
-        attack_ms: float = 40.0,
-        hold_ms: float = 500.0,
-        release_ms: float = 200.0,
-    ) -> None:
-        self.sample_rate = sample_rate
-        self.ducking_factor = max(0.0, min(1.0, ducking_factor))
-        self.attack_ms = attack_ms
-        self.hold_ms = hold_ms
-        self.release_ms = release_ms
-
-        self.current_gain: float = 1.0
-        self.last_voice_activity_time: float = 0.0
-        self.is_active: bool = False
-        self._cached_ramp_len: int = 0
-        self._cached_ramp: Optional[np.ndarray] = None
-
-    def set_ducking_factor(self, factor: float) -> None:
-        self.ducking_factor = max(0.0, min(1.0, factor))
-
-    def process(
-        self,
-        background_chunk: np.ndarray,
-        voiceover_chunk: Optional[np.ndarray],
-    ) -> tuple[np.ndarray, bool]:
-        """
-        Smoothly attenuates background audio and mixes in the voiceover.
-        Returns: (mixed_pcm_int16, is_ducking_active)
-        """
-        chunk_len = len(background_chunk)
-        if chunk_len == 0:
-            return background_chunk, False
-
-        now = time.monotonic()
-        chunk_duration = chunk_len / self.sample_rate
-
-        has_voiceover = voiceover_chunk is not None and np.any(np.abs(voiceover_chunk) > 50)
-
-        if has_voiceover:
-            self.last_voice_activity_time = now
-            target_gain = self.ducking_factor
-            self.is_active = True
-        else:
-            time_since_voice = (now - self.last_voice_activity_time) * 1000.0
-            if time_since_voice < self.hold_ms:
-                target_gain = self.ducking_factor
-                self.is_active = True
-            else:
-                target_gain = 1.0
-                self.is_active = False
-
-        # Calculate gain transition rates
-        if target_gain < self.current_gain:
-            rate_per_sec = (1.0 - self.ducking_factor) / (self.attack_ms / 1000.0)
-            max_gain_delta = rate_per_sec * chunk_duration
-            end_gain = max(target_gain, self.current_gain - max_gain_delta)
-        else:
-            rate_per_sec = (1.0 - self.ducking_factor) / (self.release_ms / 1000.0)
-            max_gain_delta = rate_per_sec * chunk_duration
-            end_gain = min(target_gain, self.current_gain + max_gain_delta)
-
-        if chunk_len != self._cached_ramp_len:
-            self._cached_ramp_len = chunk_len
-        # Build ramp using np.linspace only when start/end gains differ significantly
-        if abs(self.current_gain - end_gain) < 1e-6:
-            gain_ramp = np.full(chunk_len, end_gain, dtype=np.float32)
-        else:
-            gain_ramp = np.linspace(self.current_gain, end_gain, chunk_len, dtype=np.float32)
-        self.current_gain = end_gain
-
-        bg_float = background_chunk.astype(np.float32)
-        ducked_bg = bg_float * gain_ramp
-
-        if voiceover_chunk is not None and len(voiceover_chunk) > 0:
-            vo_float = voiceover_chunk.astype(np.float32)
-            if len(vo_float) < chunk_len:
-                vo_float = np.pad(vo_float, (0, chunk_len - len(vo_float)))
-            elif len(vo_float) > chunk_len:
-                vo_float = vo_float[:chunk_len]
-            mixed = ducked_bg + vo_float
-        else:
-            mixed = ducked_bg
-
-        mixed_clipped = np.clip(mixed, -32768, 32767).astype(np.int16)
-        is_ducking = self.current_gain < 0.95 or self.is_active
-        return mixed_clipped, is_ducking
+__all__ = ["AudioStreamBuffer", "SmartDuckingDSP", "DualChannelAudioEngine"]
 
 
 class DualChannelAudioEngine:
-    """
-    High-performance audio engine for bidirectional translation, sample playback, and mic testing.
-    """
+    """High-performance audio engine for bidirectional translation, sample playback, and mic testing."""
 
     def __init__(
         self,
@@ -257,20 +57,26 @@ class DualChannelAudioEngine:
         # Mic testing stream
         self.mic_test_stream: Optional[pyaudio.Stream] = None
 
-        # Input Queues for Gemini STT
+        # Input Queues for Gemini Live
         self.outgoing_input_queue = AudioInputQueue(rate, self.chunk_size)
         self.incoming_input_queue = AudioInputQueue(rate, self.chunk_size)
 
-        # Preserve the former effective 40 ms startup cushion; recover adaptively.
-        self.outgoing_playback_buffer = AudioStreamBuffer(sample_rate=output_rate, jitter_buffer_ms=40)
-        self.incoming_playback_buffer = AudioStreamBuffer(sample_rate=output_rate, jitter_buffer_ms=40)
+        # Low-latency 30 ms default startup cushion; adapts pause-aware on jitter.
+        self.outgoing_playback_buffer = AudioStreamBuffer(
+            sample_rate=output_rate,
+            jitter_buffer_ms=DEFAULT_JITTER_BUFFER_MS,
+        )
+        self.incoming_playback_buffer = AudioStreamBuffer(
+            sample_rate=output_rate,
+            jitter_buffer_ms=DEFAULT_JITTER_BUFFER_MS,
+        )
 
         # Mic Test Audio Collector (Recorded translated PCM)
         self.mic_test_recorded_pcm: List[np.ndarray] = []
         self._recording_mic_test = False
         self.mic_test_file_path: Path = Path(__file__).parent / "samples" / "mic_test_result.wav"
 
-        # Smart Ducking DSP Engines (Fast 25ms attack)
+        # Smart Ducking DSP Engine (Fast 25ms attack)
         self.incoming_ducking_dsp = SmartDuckingDSP(
             sample_rate=output_rate,
             ducking_factor=0.2,
@@ -286,14 +92,20 @@ class DualChannelAudioEngine:
         self.is_mic_test_running: bool = False
         self.is_incoming_ducking: bool = False
 
-        # Thread synchronization lock for PyAudio C-extension calls
+        # Dedicated thread pool so PortAudio C calls never contend with FastAPI's default pool.
+        self._io_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="audio-io")
         self._stream_lock: threading.Lock = threading.Lock()
-        self._io_locks = {}
-        self._playback_tasks = set()
+        self._io_locks: Dict[int, threading.Lock] = {}
+        self._output_latencies: Dict[int, float] = {}
+        self._playback_tasks: set[asyncio.Task] = set()
         self._outgoing_playback_running = False
         self._incoming_playback_running = False
         self._background = AudioStreamBuffer(output_rate, 30)
         self._background_resampler = StreamingResampler(rate, output_rate)
+        self._silence_output = np.zeros(self.output_chunk_size, dtype=np.int16)
+        self._silence_output_bytes = self._silence_output.tobytes()
+        self._silence_input_bytes = b"\x00" * (self.chunk_size * 2 * self.channels)
+
         self.on_audio_error = None
         self.on_outgoing_playback = None
         self.on_incoming_playback = None
@@ -308,7 +120,6 @@ class DualChannelAudioEngine:
         """List all available audio input and output devices."""
         devices: List[Dict[str, str | int]] = []
         with self._stream_lock:
-            # Re-initialize PyAudio if no active streams are running to refresh CoreAudio devices (e.g. Bluetooth).
             has_active_streams = (
                 self.is_call_running
                 or self.is_dubbing_running
@@ -357,12 +168,21 @@ class DualChannelAudioEngine:
         self.outgoing_playback_buffer.set_jitter_buffer_ms(ms)
         self.incoming_playback_buffer.set_jitter_buffer_ms(ms)
 
-    def _calculate_rms_db(self, audio_data: np.ndarray) -> float:
+    @staticmethod
+    def _calculate_rms(audio_data: np.ndarray) -> float:
+        if len(audio_data) == 0:
+            return 0.0
         float_data = audio_data.astype(np.float32)
-        rms = np.sqrt(np.mean(float_data**2))
-        if rms > 0:
-            return float(20 * np.log10(rms / 32767.0))
+        return float(np.sqrt(np.mean(float_data * float_data)))
+
+    @staticmethod
+    def _rms_to_db(rms: float) -> float:
+        if rms > 0.0:
+            return float(20.0 * np.log10(rms / 32767.0))
         return -100.0
+
+    def _calculate_rms_db(self, audio_data: np.ndarray) -> float:
+        return self._rms_to_db(self._calculate_rms(audio_data))
 
     def _safe_read(self, stream, chunk_size):
         if stream is None:
@@ -372,13 +192,13 @@ class DualChannelAudioEngine:
             return None
         with lock:
             try:
-                # exception_on_overflow=False prevents PortAudio from throwing paInputOverflowed (-9981)
-                # when audio capture buffer encounters transient jitter on macOS CoreAudio.
                 return stream.read(chunk_size, exception_on_overflow=False)
             except OSError as exc:
                 err_msg = str(exc).lower()
                 if getattr(exc, "errno", None) == pyaudio.paInputOverflowed or "overflow" in err_msg:
                     self.input_overflows += 1
+                    if chunk_size == self.chunk_size:
+                        return self._silence_input_bytes
                     return b"\x00" * (chunk_size * 2 * self.channels)
                 if getattr(exc, "errno", None) == -9988 or "stream closed" in err_msg or "not open" in err_msg:
                     return None
@@ -396,8 +216,6 @@ class DualChannelAudioEngine:
             except OSError as exc:
                 err_msg = str(exc).lower()
                 if getattr(exc, "errno", None) == pyaudio.paOutputUnderflowed or "underflow" in err_msg:
-                    # PortAudio has accepted this block but reports an earlier gap.
-                    # Count it; retrying the block would duplicate speech.
                     self.output_underflows += 1
                     return True
                 if getattr(exc, "errno", None) == -9988 or "stream closed" in err_msg or "not open" in err_msg:
@@ -407,37 +225,41 @@ class DualChannelAudioEngine:
 
     def _open_stream(self, **kwargs):
         stream = self.p.open(**kwargs)
-        self._io_locks[id(stream)] = threading.Lock()
+        stream_id = id(stream)
+        self._io_locks[stream_id] = threading.Lock()
+        if kwargs.get("output"):
+            try:
+                self._output_latencies[stream_id] = float(stream.get_output_latency())
+            except Exception:
+                self._output_latencies[stream_id] = 0.0
         return stream
 
     def _safe_close_stream(self, stream_attr):
         with self._stream_lock:
             stream = getattr(self, stream_attr, None)
             if stream is not None:
-                lock = self._io_locks.get(id(stream))
+                stream_id = id(stream)
+                lock = self._io_locks.get(stream_id)
                 if lock is not None:
                     with lock:
-                        try:
-                            if stream.is_active():
-                                stream.stop_stream()
-                        except Exception:
-                            pass
-                        try:
-                            stream.close()
-                        except Exception:
-                            pass
+                        self._close_stream_handle(stream)
                 else:
-                    try:
-                        if stream.is_active():
-                            stream.stop_stream()
-                    except Exception:
-                        pass
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
+                    self._close_stream_handle(stream)
                 setattr(self, stream_attr, None)
-                self._io_locks.pop(id(stream), None)
+                self._io_locks.pop(stream_id, None)
+                self._output_latencies.pop(stream_id, None)
+
+    @staticmethod
+    def _close_stream_handle(stream) -> None:
+        try:
+            if stream.is_active():
+                stream.stop_stream()
+        except Exception:
+            pass
+        try:
+            stream.close()
+        except Exception:
+            pass
 
     def _prepare(self):
         self._drain_queues()
@@ -448,6 +270,7 @@ class DualChannelAudioEngine:
         self.input_overflows = self.output_underflows = 0
         self.incoming_ducking_dsp.current_gain = 1.0
         self.incoming_ducking_dsp.last_voice_activity_time = 0.0
+        self.incoming_ducking_dsp.is_active = False
 
     def start_playback(self, outgoing=False, incoming=False):
         self._outgoing_playback_running = outgoing and self.call_virtual_mic_stream is not None
@@ -470,19 +293,20 @@ class DualChannelAudioEngine:
                     break
                 audio, timings = buffer.pop_with_timing(self.output_chunk_size)
                 if outgoing:
-                    output = audio if audio is not None else np.zeros(self.output_chunk_size, dtype=np.int16)
+                    payload = audio.tobytes() if audio is not None else self._silence_output_bytes
                 else:
                     background = self._background.pop(self.output_chunk_size)
-                    if background is None:
-                        background = np.zeros(self.output_chunk_size, dtype=np.int16)
-                    output, self.is_incoming_ducking = self.incoming_ducking_dsp.process(background, audio)
+                    if audio is None and background is None and not self.incoming_ducking_dsp.is_active:
+                        payload = self._silence_output_bytes
+                        self.is_incoming_ducking = False
+                    else:
+                        if background is None:
+                            background = self._silence_output
+                        output, self.is_incoming_ducking = self.incoming_ducking_dsp.process(background, audio)
+                        payload = output.tobytes()
                 submitted_at = time.monotonic()
-                # PortAudio owns playback pacing, including silence between translated turns.
-                try:
-                    latency = stream.get_output_latency()
-                except Exception:
-                    latency = 0.0
-                written = await loop.run_in_executor(None, self._safe_write, stream, output.tobytes())
+                latency = self._output_latencies.get(id(stream), 0.0)
+                written = await loop.run_in_executor(self._io_executor, self._safe_write, stream, payload)
                 if not written:
                     break
                 if callback:
@@ -518,10 +342,14 @@ class DualChannelAudioEngine:
         return not (self.outgoing_playback_buffer.has_audio() or self.incoming_playback_buffer.has_audio() or self._background.has_audio())
 
     def diagnostics(self):
-        return {"outgoing": {"input": self.outgoing_input_queue.snapshot(), "playback": self.outgoing_playback_buffer.snapshot()},
-                "incoming": {"input": self.incoming_input_queue.snapshot(), "playback": self.incoming_playback_buffer.snapshot()},
-                "input_errors": self.input_overflows, "output_errors": self.output_underflows,
-                "chunk_ms": self.chunk_size * 1000 / self.rate, "output_rate": self.output_rate}
+        return {
+            "outgoing": {"input": self.outgoing_input_queue.snapshot(), "playback": self.outgoing_playback_buffer.snapshot()},
+            "incoming": {"input": self.incoming_input_queue.snapshot(), "playback": self.incoming_playback_buffer.snapshot()},
+            "input_errors": self.input_overflows,
+            "output_errors": self.output_underflows,
+            "chunk_ms": self.chunk_size * 1000 / self.rate,
+            "output_rate": self.output_rate,
+        }
 
     def push_outgoing_tts_chunk(self, chunk: np.ndarray, timing: Optional[PlaybackTiming] = None) -> None:
         if self._recording_mic_test:
@@ -599,12 +427,12 @@ class DualChannelAudioEngine:
         self.is_call_running = False
         self._outgoing_playback_running = self._incoming_playback_running = False
 
-        for stream_attr in [
+        for stream_attr in (
             "my_mic_stream",
             "call_virtual_mic_stream",
             "call_input_stream",
             "headphones_stream",
-        ]:
+        ):
             self._safe_close_stream(stream_attr)
 
         self._drain_queues()
@@ -652,10 +480,7 @@ class DualChannelAudioEngine:
         self.is_dubbing_running = False
         self._incoming_playback_running = False
 
-        for stream_attr in [
-            "call_input_stream",
-            "headphones_stream",
-        ]:
+        for stream_attr in ("call_input_stream", "headphones_stream"):
             self._safe_close_stream(stream_attr)
 
         self._drain_queues()
@@ -712,20 +537,19 @@ class DualChannelAudioEngine:
         self._safe_close_stream("mic_test_stream")
         self._drain_queues()
 
-        # Save collected translated audio to WAV file
         if len(self.mic_test_recorded_pcm) > 0:
             full_audio = np.concatenate(self.mic_test_recorded_pcm)
             self.mic_test_file_path.parent.mkdir(parents=True, exist_ok=True)
             with wave.open(str(self.mic_test_file_path), "wb") as wf:
                 wf.setnchannels(self.channels)
-                wf.setsampwidth(2)  # 16-bit
+                wf.setsampwidth(2)
                 wf.setframerate(self.output_rate)
                 wf.writeframes(full_audio.tobytes())
             return str(self.mic_test_file_path)
         return None
 
     def _drain_queues(self) -> None:
-        for q in [self.outgoing_input_queue, self.incoming_input_queue]:
+        for q in (self.outgoing_input_queue, self.incoming_input_queue):
             while not q.empty():
                 try:
                     q.get_nowait()
@@ -739,19 +563,19 @@ class DualChannelAudioEngine:
                 stream = getattr(self, stream_attr)
                 if stream is None:
                     return
-                raw = await loop.run_in_executor(None, self._safe_read, stream, self.chunk_size)
-                # A stop may arrive while read() is in flight. Keep that final
-                # block; the caller waits for capture before sending stream-end.
+                raw = await loop.run_in_executor(self._io_executor, self._safe_read, stream, self.chunk_size)
+                if raw is None:
+                    return
                 captured_at = time.monotonic() - self.chunk_size / self.rate
-                queue.capture(raw, captured_at)
                 samples = np.frombuffer(raw, dtype=np.int16)
+                rms = self._calculate_rms(samples)
+                queue.capture(raw, captured_at, rms=rms)
                 if background:
                     converted = self._background_resampler.process(samples)
                     self._background.push(converted)
-                    # Background is continuous live audio, not a network-jittered TTS turn.
                     self._background.flush()
                 if telemetry:
-                    telemetry(self._calculate_rms_db(samples))
+                    telemetry(self._rms_to_db(rms))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -760,20 +584,33 @@ class DualChannelAudioEngine:
                 self.on_audio_error(f"Помилка захоплення: {exc}", "AUDIO_INPUT")
 
     async def outgoing_process_loop(self):
-        await self._capture_loop("my_mic_stream", self.outgoing_input_queue,
-                                 lambda: self.is_call_running, self.outgoing_telemetry_cb)
+        await self._capture_loop(
+            "my_mic_stream",
+            self.outgoing_input_queue,
+            lambda: self.is_call_running,
+            self.outgoing_telemetry_cb,
+        )
 
     async def mic_test_loop(self):
-        await self._capture_loop("mic_test_stream", self.outgoing_input_queue,
-                                 lambda: self.is_mic_test_running, self.outgoing_telemetry_cb)
+        await self._capture_loop(
+            "mic_test_stream",
+            self.outgoing_input_queue,
+            lambda: self.is_mic_test_running,
+            self.outgoing_telemetry_cb,
+        )
 
     async def incoming_process_loop(self):
         def telemetry(db):
             if self.incoming_telemetry_cb:
                 self.incoming_telemetry_cb(db, self.is_incoming_ducking)
-        await self._capture_loop("call_input_stream", self.incoming_input_queue,
-                                 lambda: self.is_call_running or self.is_dubbing_running,
-                                 telemetry, background=True)
+
+        await self._capture_loop(
+            "call_input_stream",
+            self.incoming_input_queue,
+            lambda: self.is_call_running or self.is_dubbing_running,
+            telemetry,
+            background=True,
+        )
         tail = self._background_resampler.process(np.empty(0, dtype=np.int16), last=True)
         self._background.push(tail)
         self._background.flush()
@@ -793,26 +630,27 @@ class DualChannelAudioEngine:
                 await asyncio.sleep(max(0.0, capture_at - time.monotonic()))
                 if not self.is_sample_running:
                     break
-                self.incoming_input_queue.capture(raw, capture_at)
                 samples = np.frombuffer(raw, dtype=np.int16)
+                rms = self._calculate_rms(samples)
+                self.incoming_input_queue.capture(raw, capture_at, rms=rms)
                 self._background.push(self._background_resampler.process(samples))
                 self._background.flush()
                 frames_sent += len(samples)
                 if self.incoming_telemetry_cb:
-                    self.incoming_telemetry_cb(self._calculate_rms_db(samples), self.is_incoming_ducking)
+                    self.incoming_telemetry_cb(self._rms_to_db(rms), self.is_incoming_ducking)
             await asyncio.sleep(max(0.0, started_at + frames_sent / self.rate - time.monotonic()))
             self._background.push(self._background_resampler.process(np.empty(0, dtype=np.int16), last=True))
             self._background.flush()
 
     def terminate(self) -> None:
-        """Cleanup PyAudio instance."""
+        """Cleanup PyAudio instance and audio I/O executor."""
         self.stop_call()
         self.stop_dubbing()
         self.stop_sample_test()
         self.stop_mic_test()
+        self._io_executor.shutdown(wait=False, cancel_futures=True)
         with self._stream_lock:
             try:
                 self.p.terminate()
             except Exception:
                 pass
-
