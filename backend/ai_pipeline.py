@@ -1,59 +1,50 @@
-import os
-import time
 import asyncio
+import os
 import re
-from audio_support import CapturedAudio, LatencyStats, PlaybackTiming, StreamingResampler
-import numpy as np
+import time
 from typing import Callable, Optional
+
+import numpy as np
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-from domains.duplex import DuplexMetrics, DuplexMode, build_realtime_input_config
-from domains.paralinguistics import build_system_prompt
-from domains.tools import AsyncToolRunner
 
-
-VALID_VOICE_NAMES = {"Puck", "Charon", "Fenrir", "Aoede", "Kore"}
-DEFAULT_MODEL = "gemini-4-live-translate"
-LEGACY_MODEL = "gemini-3.5-live-translate-preview"
+from audio_support import CapturedAudio, LatencyStats, PlaybackTiming, StreamingResampler
+from domains.translation import (
+    AUTO_VOICE_ID,
+    DEFAULT_MODEL,
+    GEMINI_LIVE_API_VERSION,
+    VALID_VOICE_NAMES,
+    build_live_connect_config,
+)
 
 
 class GeminiLiveAudioSession:
-    """Independent Gemini 4 Live Translate Streaming Session for a single directional audio channel."""
+    """Independent Gemini 4 Live Translate streaming session for a single audio channel."""
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         target_lang: str = "uk",
-        voice_name: str = "Puck",
+        voice_name: str = AUTO_VOICE_ID,
         sample_rate: int = 16000,
         channel_name: str = "channel",
         output_sample_rate: int = 24000,
-        duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER,
-        prosody_transfer: bool = True,
-        tool_runner: Optional[AsyncToolRunner] = None,
-        enable_tools: bool = False,
+        echo_target_language: bool = False,
         model: str = DEFAULT_MODEL,
     ) -> None:
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY", "")
         self.target_lang = target_lang
-        self.voice_name = voice_name if voice_name in VALID_VOICE_NAMES else "Puck"
+        self.voice_name = voice_name if voice_name in VALID_VOICE_NAMES else AUTO_VOICE_ID
         self.sample_rate = sample_rate
         self.output_sample_rate = output_sample_rate
         self.channel_name = channel_name
-        self.duplex_mode = duplex_mode
-        self.prosody_transfer = prosody_transfer
-        self.duplex_metrics = DuplexMetrics(mode=duplex_mode)
-        self.tool_runner = tool_runner
-        self.enable_tools = enable_tools
+        self.echo_target_language = echo_target_language
         self.model = model
 
         self.client: Optional[genai.Client] = None
         if self.api_key:
-            try:
-                self.client = genai.Client(api_key=self.api_key)
-            except Exception as e:
-                print(f"[GeminiLiveAudioSession:{self.channel_name}] Init client error: {e}")
+            self._init_client(self.api_key)
 
         self.is_running = False
         self.is_turn_complete = False
@@ -70,6 +61,7 @@ class GeminiLiveAudioSession:
         self._resampler = None
         self._source_rate = None
         self._pending_timing = None
+        self._resume_handle: Optional[str] = None
         self.send_to_audio = LatencyStats()
         self.capture_to_audio = LatencyStats()
         self.capture_to_playback = LatencyStats()
@@ -78,7 +70,7 @@ class GeminiLiveAudioSession:
         self.simulated = False
         self._failed = False
         self._has_audio_input = False
-        self._drain_timeout = 10.0
+        self._drain_timeout = 5.0
         self._drain_incomplete = False
 
         # Callbacks for audio, text, telemetry and completion
@@ -89,14 +81,28 @@ class GeminiLiveAudioSession:
         self.on_interrupt: Optional[Callable[[], None]] = None
         self.on_turn_complete: Optional[Callable[[], None]] = None
 
+    def _init_client(self, api_key: str) -> None:
+        try:
+            self.client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(api_version=GEMINI_LIVE_API_VERSION),
+            )
+        except Exception as e:
+            print(f"[GeminiLiveAudioSession:{self.channel_name}] Init client error: {e}")
+            self.client = None
+
     def set_api_key(self, api_key: str) -> None:
         """Update Gemini API Key dynamically."""
         self._finished.clear()
         self.api_key = api_key.strip()
         if self.api_key:
             try:
-                self.client = genai.Client(api_key=self.api_key)
+                self.client = genai.Client(
+                    api_key=self.api_key,
+                    http_options=types.HttpOptions(api_version=GEMINI_LIVE_API_VERSION),
+                )
             except Exception as e:
+                self.client = None
                 self._report_error(f"Помилка ініціалізації клієнта з ключем: {e}", "KEY_ERROR")
         else:
             self.client = None
@@ -121,11 +127,14 @@ class GeminiLiveAudioSession:
             self.on_error(message, error_type)
 
     def metrics(self):
-        return {"send_to_audio": self.send_to_audio.snapshot(),
-                "capture_to_audio": self.capture_to_audio.snapshot(),
-                "capture_to_playback_estimate": self.capture_to_playback.snapshot(),
-                "receive_to_playback_estimate": self.receive_to_playback.snapshot(),
-                "send_wait": self.send_wait.snapshot(), "simulated": self.simulated}
+        return {
+            "send_to_audio": self.send_to_audio.snapshot(),
+            "capture_to_audio": self.capture_to_audio.snapshot(),
+            "capture_to_playback_estimate": self.capture_to_playback.snapshot(),
+            "receive_to_playback_estimate": self.receive_to_playback.snapshot(),
+            "send_wait": self.send_wait.snapshot(),
+            "simulated": self.simulated,
+        }
 
     def mark_playback(self, timing: PlaybackTiming, submitted_at: float, output_latency: float):
         # Driver latency is an estimate, not an acoustic loopback measurement.
@@ -133,7 +142,7 @@ class GeminiLiveAudioSession:
         self.capture_to_playback.add((estimated_at - timing.captured_at) * 1000)
         self.receive_to_playback.add((estimated_at - timing.received_at) * 1000)
 
-    async def finish(self, input_queue, timeout: float = 10.0) -> bool:
+    async def finish(self, input_queue, timeout: float = 5.0) -> bool:
         """Gracefully drain the session.
 
         `timeout` bounds how long we wait for the model's final speech turn.
@@ -147,10 +156,8 @@ class GeminiLiveAudioSession:
         self._drain_timeout = timeout
         try:
             await asyncio.wait_for(input_queue.put(None), timeout)
-            # Grace period scales with the drain budget (capped) for socket teardown.
             await asyncio.wait_for(self._finished.wait(), timeout + min(5.0, timeout))
         except asyncio.TimeoutError:
-            # Only a genuinely stuck session (socket teardown hang) lands here.
             self._report_error("Не отримано завершення перекладу до таймауту.", "DRAIN_TIMEOUT")
             self.stop()
             await self._finished.wait()
@@ -208,10 +215,7 @@ class GeminiLiveAudioSession:
             self.is_running = False
             self._finished.set()
 
-    async def _run(
-        self,
-        input_queue: asyncio.Queue,
-    ) -> None:
+    async def _run(self, input_queue: asyncio.Queue) -> None:
         """Runs bidirectional streaming audio translation session with Gemini Live API."""
         self.is_running = True
         self._finished.clear()
@@ -222,13 +226,13 @@ class GeminiLiveAudioSession:
         self._failed = self._has_audio_input = self._drain_incomplete = False
         self._resampler = None
         self._pending_timing = None
+        self._resume_handle = None
         self.measured_latency_ms = None
         self.send_to_audio = LatencyStats()
         self.capture_to_audio = LatencyStats()
         self.capture_to_playback = LatencyStats()
         self.receive_to_playback = LatencyStats()
         self.send_wait = LatencyStats()
-        self.duplex_metrics.reset(self.duplex_mode)
         self.simulated = not self.client or not self.api_key
         if self.simulated:
             self._report_error("Gemini API ключ не вказано. Демонстраційний режим, метрики перекладу недоступні.", "NO_API_KEY")
@@ -239,51 +243,25 @@ class GeminiLiveAudioSession:
                 self._finished.set()
             return
 
-        # Ensure voice name is strictly pinned to a valid prebuilt voice
         if self.voice_name not in VALID_VOICE_NAMES:
-            self.voice_name = "Aoede" if self.channel_name == "incoming" else "Puck"
+            self.voice_name = AUTO_VOICE_ID
 
-        speech_config = types.SpeechConfig(
-            voice_config=types.VoiceConfig(
-                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice_name)
-            )
-        )
-
-        system_prompt = build_system_prompt(
-            channel_name=self.channel_name,
+        config = build_live_connect_config(
             target_lang=self.target_lang,
             voice_name=self.voice_name,
-            prosody_transfer=self.prosody_transfer,
-        )
-
-        system_instruction = types.Content(
-            parts=[types.Part.from_text(text=system_prompt)]
-        )
-
-        config = types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            speech_config=speech_config,
-            system_instruction=system_instruction,
-            translation_config=types.TranslationConfig(
-                target_language_code=self.target_lang,
-                echo_target_language=True,
-            ),
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
-            realtime_input_config=build_realtime_input_config(self.duplex_mode),
-            tools=self.tool_runner.build_tools() if (self.enable_tools and self.tool_runner is not None) else None,
+            echo_target_language=self.echo_target_language,
+            enable_transcriptions=True,
+            resume_handle=self._resume_handle,
         )
 
         try:
             async with self.client.aio.live.connect(model=self.model, config=config) as session:
+                mime_type = f"audio/pcm;rate={self.sample_rate}"
+
                 async def send_audio_worker():
                     while self.is_running:
                         chunk = await input_queue.get()
                         if chunk is None:
-                            # Voiced input already cleared _turn_done, so a stale completion
-                            # cannot authorize cancelling an in-flight reply. Clearing it here
-                            # unconditionally would wait for a turn that never comes when the
-                            # last reply had already completed before stop.
                             await session.send_realtime_input(audio_stream_end=True)
                             return
                         if not isinstance(chunk, CapturedAudio):
@@ -292,30 +270,23 @@ class GeminiLiveAudioSession:
                         self.send_wait.add((now - chunk.captured_at) * 1000)
                         if now - chunk.captured_at > 5.0:
                             raise RuntimeError("Аудіо відстає більш ніж на 5 с; сесію зупинено без прихованої втрати мовлення.")
-                        pcm = np.frombuffer(chunk.data, dtype="<i2").astype(np.float32)
-                        # Quiet speech also needs a final response. The level gate below
-                        # controls timing estimates only, never whether input is drained.
-                        if np.any(pcm):
+
+                        pcm = np.frombuffer(chunk.data, dtype="<i2")
+                        has_signal = bool(pcm.any())
+                        if has_signal:
                             self._has_audio_input = True
                             self._awaiting_response = True
                             self.is_turn_complete = False
                             self._turn_done.clear()
-                        # Only anchor an estimate at voiced input; silence must not inflate latency.
-                        # This is a level gate for metrics, not a VAD that discards input audio.
-                        if len(pcm) and np.sqrt(np.mean(pcm * pcm)) > 300:
                             if self._captured_at is None:
-                                self._captured_at = chunk.captured_at
-                                self._sent_at = now
-                        await session.send_realtime_input(audio=types.Blob(data=chunk.data, mime_type=f"audio/pcm;rate={self.sample_rate}"))
+                                # Equivalent to RMS > 300 without sqrt on every chunk.
+                                if float(np.mean(pcm.astype(np.float32) ** 2)) > 90000.0:
+                                    self._captured_at = chunk.captured_at
+                                    self._sent_at = now
 
-                async def handle_tool_calls(function_calls):
-                    if self.tool_runner is None:
-                        return
-                    try:
-                        responses = await asyncio.gather(*(self.tool_runner.execute_call(fc) for fc in function_calls))
-                        await session.send_tool_response(function_responses=list(responses))
-                    except Exception as exc:
-                        print(f"[GeminiLive:{self.channel_name}] Async tool call error: {exc}")
+                        await session.send_realtime_input(
+                            audio=types.Blob(data=chunk.data, mime_type=mime_type)
+                        )
 
                 async def receive_audio_worker():
                     while self.is_running:
@@ -324,26 +295,26 @@ class GeminiLiveAudioSession:
                         last_content = None
                         async for response in session.receive():
                             received = True
-                            tool_call = getattr(response, "tool_call", None)
-                            if tool_call and getattr(tool_call, "function_calls", None) and self.tool_runner is not None:
-                                task = asyncio.create_task(handle_tool_calls(tool_call.function_calls))
-                                self._tasks.add(task)
-                                task.add_done_callback(self._tasks.discard)
+                            resumption_update = getattr(response, "session_resumption_update", None)
+                            if (
+                                resumption_update
+                                and getattr(resumption_update, "resumable", False)
+                                and getattr(resumption_update, "new_handle", None)
+                            ):
+                                self._resume_handle = resumption_update.new_handle
+
                             content = response.server_content
                             last_content = content
                             if not content:
                                 continue
                             if content.interrupted:
                                 # Discard only this channel's interrupted output and filter state.
-                                t0 = time.perf_counter()
                                 self._resampler = None
                                 self._source_rate = None
                                 self._pending_timing = None
                                 self._first_audio = False
                                 if self.on_interrupt:
                                     self.on_interrupt()
-                                recovery_ms = (time.perf_counter() - t0) * 1000.0
-                                self.duplex_metrics.record_interruption(recovery_ms)
                                 continue
                             if content.model_turn:
                                 for part in content.model_turn.parts or []:
@@ -360,18 +331,15 @@ class GeminiLiveAudioSession:
                             raise ConnectionError("Gemini closed the audio receive stream")
                         if not completed and getattr(last_content, "interaction_status", None) == types.InteractionStatus.IDLE:
                             self._complete_turn()
-                        # SDK receive() yields one completed interaction. Read the next one.
 
                 sender = asyncio.create_task(send_audio_worker())
                 receiver = asyncio.create_task(receive_audio_worker())
                 self._tasks = {sender, receiver}
                 done, _ = await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
                 if receiver in done:
-                    await receiver  # Propagate failure and cancel the sender in finally.
+                    await receiver
                     raise ConnectionError("Gemini receiver stopped unexpectedly")
                 await sender
-                # Wait only when a reply is actually pending; continuous streams (video
-                # dubbing) may never emit turn_complete, which is not an error on stop.
                 if self._awaiting_response and not self._turn_done.is_set():
                     turn_wait = asyncio.create_task(self._turn_done.wait())
                     self._tasks.add(turn_wait)
@@ -385,7 +353,6 @@ class GeminiLiveAudioSession:
             raise
         except Exception as exc:
             if self.is_running:
-                # Network failures (including 1006/1011/ping timeouts) are actionable.
                 message = str(exc)
                 if isinstance(exc, APIError):
                     message = f"Gemini API [{exc.code}]: {exc.message}"

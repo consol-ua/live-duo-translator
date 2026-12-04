@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { LogEntry } from "../api";
+import { useBackendState } from "../hooks/useBackendState";
 import {
   Terminal,
   AlertTriangle,
@@ -12,15 +12,10 @@ import {
   ChevronUp,
 } from "lucide-react";
 
-interface LogConsoleProps {
-  logs: LogEntry[];
-  lastError: string | null;
-}
+export const LogConsole = React.memo(() => {
+  const logs = useBackendState((s) => s.logs);
+  const lastError = useBackendState((s) => s.last_error);
 
-export const LogConsole = React.memo<LogConsoleProps>(({
-  logs,
-  lastError,
-}) => {
   const [isOpen, setIsOpen] = useState<boolean>(true);
   const [filter, setFilter] = useState<"ALL" | "ERROR" | "WARN" | "INFO">("ALL");
   const [copied, setCopied] = useState<boolean>(false);

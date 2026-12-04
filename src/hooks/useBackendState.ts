@@ -1,6 +1,6 @@
 import { useSyncExternalStore, useRef, useCallback } from 'react';
 import { DualBackendState } from '../api';
-import { WS_URL } from '../constants';
+import { DEFAULT_JITTER_BUFFER_MS, DEFAULT_VOICE_ID, WS_URL } from '../constants';
 
 const DEFAULT_STATE: DualBackendState = {
   is_call_active: false,
@@ -9,9 +9,9 @@ const DEFAULT_STATE: DualBackendState = {
   is_mic_test_active: false,
   active_sample_id: null,
   partner_lang: "en",
-  outgoing_voice: "Puck",
-  incoming_voice: "Aoede",
-  jitter_buffer_ms: 40,
+  outgoing_voice: DEFAULT_VOICE_ID,
+  incoming_voice: DEFAULT_VOICE_ID,
+  jitter_buffer_ms: DEFAULT_JITTER_BUFFER_MS,
   mic_test_latency_ms: null,
   last_error: null,
   logs: [],
@@ -48,6 +48,7 @@ class BackendStateStore {
         const data: DualBackendState = JSON.parse(event.data);
         this.state = {
           ...data,
+          audio_metrics: data.audio_metrics ?? this.state.audio_metrics,
           logs: data.logs ?? this.state.logs ?? [],
           outgoing: {
             ...data.outgoing,
@@ -103,12 +104,12 @@ export function useBackendState<T>(selector: (state: DualBackendState) => T): T;
 export function useBackendState<T>(selector?: (state: DualBackendState) => T): T | DualBackendState {
   const selectorRef = useRef(selector);
   selectorRef.current = selector;
-  
+
   const getSnapshot = useCallback(() => {
     const state = store.getSnapshot();
     return selectorRef.current ? selectorRef.current(state) : state;
   }, []);
-  
+
   return useSyncExternalStore(store.subscribe, getSnapshot);
 }
 

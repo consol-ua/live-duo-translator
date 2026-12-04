@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { fetchAudioDevices, fetchVoices, fetchSamples, AudioDevice, SampleInfo, GeminiVoice } from '../api';
 import { DEFAULT_VOICES } from '../constants';
+import { backendStateStore } from './useBackendState';
 
 export interface AudioDeviceState {
   devices: AudioDevice[];
@@ -48,7 +49,6 @@ export function useAudioDevices(): AudioDeviceState {
     const inputs = devs.filter((d) => d.max_input_channels > 0);
     const outputs = devs.filter((d) => d.max_output_channels > 0);
 
-    // Helper to identify Bluetooth or external headsets/headphones
     const isBluetoothOrExternal = (name: string): boolean => {
       const lower = name.toLowerCase();
       return (
@@ -121,7 +121,6 @@ export function useAudioDevices(): AudioDeviceState {
     const bluetoothOutput = outputs.find((d) => isBluetoothOrExternal(d.name));
     let headphones = outputs.find((d) => d.name === selectedNamesRef.current.headphones);
 
-    // If no previous selection, or if the previously selected was built-in speakers and now a Bluetooth device is connected, prefer Bluetooth:
     if (!headphones) {
       headphones = bluetoothOutput || outputs.find((d) => !d.name.toLowerCase().includes("blackhole")) || outputs[0];
     } else if (bluetoothOutput && !isBluetoothOrExternal(headphones.name)) {
@@ -158,9 +157,13 @@ export function useAudioDevices(): AudioDeviceState {
     );
   }, [applyDeviceSelection]);
 
-  // Automatically refresh devices when window gains focus (e.g. user paired Bluetooth in macOS settings and returned)
+  // Refresh devices on window focus only when no audio session is active
   useEffect(() => {
     const handleFocus = () => {
+      const s = backendStateStore.getSnapshot();
+      if (s.is_call_active || s.is_dubbing_active || s.is_testing_active || s.is_mic_test_active) {
+        return;
+      }
       refreshDevices();
     };
     window.addEventListener("focus", handleFocus);

@@ -1,8 +1,12 @@
-import { AudioMetrics } from "../api";
+import React from "react";
+import { useBackendState } from "../hooks/useBackendState";
 
 const ms = (value: number | null) => value === null ? "—" : `${Math.round(value)} мс`;
 
-export function AudioDiagnostics({ metrics }: { metrics: AudioMetrics }) {
+export const AudioDiagnostics = React.memo(() => {
+  const metrics = useBackendState((s) => s.audio_metrics);
+  if (!metrics) return null;
+
   const channels = [
     { name: "Мій голос → співрозмовник", queue: metrics.outgoing, latency: metrics.outgoing_latency },
     { name: "Співрозмовник → я", queue: metrics.incoming, latency: metrics.incoming_latency },
@@ -36,4 +40,4 @@ export function AudioDiagnostics({ metrics }: { metrics: AudioMetrics }) {
       </p>
     </details>
   );
-}
+});

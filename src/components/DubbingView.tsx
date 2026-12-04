@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
-import { AudioDevice, DualBackendState, GeminiVoice } from "../api";
+import { AudioDevice, GeminiVoice } from "../api";
+import { useBackendState } from "../hooks/useBackendState";
 import { VuMeter } from "./VuMeter";
 import { TranscriptBox } from "./TranscriptBox";
 import {
@@ -35,7 +36,6 @@ interface DubbingViewProps {
   onDuckingChange: (factor: number) => void;
   jitterBufferMs: number;
   onJitterBufferChange: (ms: number) => void;
-  state: DualBackendState;
   isLoading: boolean;
   onToggleDubbing: () => void;
 }
@@ -55,17 +55,21 @@ export const DubbingView = React.memo<DubbingViewProps>(({
   onDuckingChange,
   jitterBufferMs,
   onJitterBufferChange,
-  state,
   isLoading,
   onToggleDubbing,
 }) => {
+  const isDubbingActive = useBackendState((s) => s.is_dubbing_active);
+  const isCallActive = useBackendState((s) => s.is_call_active);
+  const isTestingActive = useBackendState((s) => s.is_testing_active);
+  const isMicTestActive = useBackendState((s) => s.is_mic_test_active);
+  const incoming = useBackendState((s) => s.incoming);
+
   const [showSetupGuide, setShowSetupGuide] = useState<boolean>(false);
   const inputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_input_channels > 0), [devices]);
   const outputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_output_channels > 0), [devices]);
 
-  const isDubbing = Boolean(state.is_dubbing_active);
-  const isAnyOtherActive =
-    state.is_call_active || state.is_testing_active || state.is_mic_test_active;
+  const isDubbing = Boolean(isDubbingActive);
+  const isAnyOtherActive = isCallActive || isTestingActive || isMicTestActive;
 
   return (
     <div className="space-y-6">
@@ -83,7 +87,7 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               </span>
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Захоплює звук відео/стріму з віртуального пристрою (BlackHole), перекладає через Gemini Live та озвучує українською у ваші навушники з автоприглушенням фону.
+              Захоплює звук відео/стріму з віртуального пристрою (BlackHole), перекладає через Gemini 4 Live Translate та озвучує українською у ваші навушники з автоприглушенням фону.
             </p>
           </div>
         </div>
@@ -118,10 +122,10 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               <strong>Варіант А (Простий):</strong> У налаштуваннях звуку macOS або в браузері виберіть виходом <span className="font-semibold text-slate-100">BlackHole 2ch</span>. У додатку нижче виберіть <span className="font-semibold text-slate-100">Вхід: BlackHole</span> та <span className="font-semibold text-slate-100">Вихід: Ваші навушники</span>.
             </li>
             <li>
-              <strong>Варіант Б (Multi-Output):</strong> Утиліта <em>Audio MIDI Setup</em> $\rightarrow$ створіть «Multi-Output Device», увімкніть одночасно навушники та BlackHole, і виберіть його системним виходом macOS.
+              <strong>Варіант Б (Multi-Output):</strong> Утиліта <em>Audio MIDI Setup</em> → створіть «Multi-Output Device», увімкніть одночасно навушники та BlackHole, і виберіть його системним виходом macOS.
             </li>
             <li>
-              Увімкніть відео на YouTube та натисніть зелену кнопку <strong>«Почати дублювання»</strong>.
+              Увімкніть відео на YouTube та натисніть кнопку <strong>«Почати дублювання»</strong>.
             </li>
           </ol>
         </div>
@@ -146,7 +150,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
           </div>
 
           <div className="space-y-4">
-            {/* Input Device (e.g. BlackHole) */}
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
@@ -169,7 +172,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               </select>
             </div>
 
-            {/* Output Device (Headphones) */}
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
@@ -211,7 +213,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
           </div>
 
           <div className="space-y-4">
-            {/* Translation Flow Badge */}
             <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
               <div className="text-slate-400">Напрямок дубляжу:</div>
               <div className="font-semibold text-slate-200 flex items-center gap-1.5">
@@ -221,7 +222,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               </div>
             </div>
 
-            {/* Dubbing Voice Selection */}
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
@@ -256,7 +256,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Smart Ducking Slider */}
           <div className="space-y-2">
             <div className="flex justify-between items-center text-xs">
               <span className="font-medium text-slate-300 flex items-center gap-1.5">
@@ -287,7 +286,6 @@ export const DubbingView = React.memo<DubbingViewProps>(({
             </div>
           </div>
 
-          {/* Jitter Buffer Slider */}
           <div className="space-y-2">
             <div className="flex justify-between items-center text-xs">
               <span className="font-medium text-slate-300">
@@ -299,7 +297,7 @@ export const DubbingView = React.memo<DubbingViewProps>(({
             </div>
             <input
               type="range"
-              min="40"
+              min="20"
               max="300"
               step="10"
               value={jitterBufferMs}
@@ -307,8 +305,8 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               className="w-full h-1.5 bg-slate-950 rounded-lg appearance-none cursor-pointer accent-indigo-500"
             />
             <div className="flex justify-between text-[10px] text-slate-400">
-              <span>40 мс (Ultra-Low Latency)</span>
-              <span>75 мс (Рекомендовано)</span>
+              <span>20 мс (Ultra-Low Latency)</span>
+              <span>50 мс (Збалансовано)</span>
               <span>300 мс (Максимальна стабільність)</span>
             </div>
           </div>
@@ -369,7 +367,7 @@ export const DubbingView = React.memo<DubbingViewProps>(({
               Рівень аудіопотоку та стан приглушення фону
             </h3>
           </div>
-          {state.incoming.is_ducking && (
+          {incoming.is_ducking && (
             <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30 animate-pulse">
               Smart Ducking Активно
             </span>
@@ -379,8 +377,8 @@ export const DubbingView = React.memo<DubbingViewProps>(({
         <div className="space-y-2">
           <VuMeter
             label="Рівень вхідного сигналу відео (BlackHole)"
-            volumeDb={state.incoming.volume_db}
-            isDucking={state.incoming.is_ducking}
+            volumeDb={incoming.volume_db}
+            isDucking={incoming.is_ducking}
             activeColorClass="bg-indigo-500"
           />
         </div>
@@ -390,16 +388,16 @@ export const DubbingView = React.memo<DubbingViewProps>(({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <TranscriptBox
           title={`Оригінальна мова відео (${sourceLangLabel.split(" ")[0]})`}
-          text={state.incoming.stt_text}
-          history={state.incoming.stt_history}
+          text={incoming.stt_text}
+          history={incoming.stt_history}
           placeholder="Очікування виявлення мовлення у відеопотоці..."
           themeColor="indigo"
         />
 
         <TranscriptBox
           title="Український синхронний переклад 🇺🇦"
-          text={state.incoming.translated_text}
-          history={state.incoming.translated_history}
+          text={incoming.translated_text}
+          history={incoming.translated_history}
           placeholder="Переклад з'явиться тут у реальному часі..."
           themeColor="emerald"
         />
@@ -407,4 +405,3 @@ export const DubbingView = React.memo<DubbingViewProps>(({
     </div>
   );
 });
-

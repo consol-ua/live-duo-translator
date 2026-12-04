@@ -5,6 +5,9 @@ export interface LanguageOption {
   label: string;
 }
 
+export const DEFAULT_VOICE_ID = "auto";
+export const DEFAULT_JITTER_BUFFER_MS = 20;
+
 export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: "en", label: "English (Англійська)" },
   { code: "de", label: "German (Німецька)" },
@@ -17,6 +20,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
 ];
 
 export const DEFAULT_VOICES: GeminiVoice[] = [
+  { id: "auto", label: "Авто (Реплікація голосу мовця — найшвидше)", gender: "auto" },
   { id: "Puck", label: "Puck (Чоловічий / Енергійний, природний)", gender: "male" },
   { id: "Charon", label: "Charon (Чоловічий / Впевнений, спокійний)", gender: "male" },
   { id: "Fenrir", label: "Fenrir (Чоловічий / Низький тембр)", gender: "male" },

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Copy, Check, Download, Trash2, X, BookOpen, FileText } from "lucide-react";
-import { ParalinguisticTag, TranscriptItem } from "../api";
+import { TranscriptItem } from "../api";
 
 interface TranscriptBoxProps {
   title: string;
@@ -8,9 +8,6 @@ interface TranscriptBoxProps {
   history?: TranscriptItem[];
   placeholder?: string;
   themeColor?: "indigo" | "emerald" | "amber" | "sky";
-  paralinguisticTag?: ParalinguisticTag;
-  speakerId?: string | null;
-  speakerLabel?: string | null;
   onClear?: () => void;
 }
 
@@ -32,54 +29,12 @@ const FONT_SIZE_CLASSES: Record<FontSize, string> = {
 
 const FONT_SIZES: FontSize[] = ["sm", "base", "lg", "xl"];
 
-const PARALINGUISTIC_BADGES: Record<
-  Exclude<ParalinguisticTag, "neutral">,
-  { label: string; className: string }
-> = {
-  urgent: {
-    label: "⚡ Терміново",
-    className: "bg-rose-950/70 text-rose-300 border-rose-700/50",
-  },
-  hesitant: {
-    label: "🤔 Вагання",
-    className: "bg-amber-950/60 text-amber-300 border-amber-700/40",
-  },
-  emphatic: {
-    label: "🔥 Експресивно",
-    className: "bg-indigo-950/70 text-indigo-300 border-indigo-700/50",
-  },
-  calm: {
-    label: "😌 Спокійно",
-    className: "bg-emerald-950/70 text-emerald-300 border-emerald-700/50",
-  },
-};
-
-const SPEAKER_BADGE_STYLES: readonly string[] = [
-  "bg-sky-950/70 text-sky-300 border-sky-700/50",
-  "bg-emerald-950/70 text-emerald-300 border-emerald-700/50",
-  "bg-amber-950/70 text-amber-300 border-amber-700/50",
-  "bg-violet-950/70 text-violet-300 border-violet-700/50",
-  "bg-rose-950/70 text-rose-300 border-rose-700/50",
-  "bg-cyan-950/70 text-cyan-300 border-cyan-700/50",
-];
-
-function getSpeakerBadgeStyle(speakerKey: string): string {
-  let hash = 0;
-  for (let i = 0; i < speakerKey.length; i += 1) {
-    hash = (hash * 31 + speakerKey.charCodeAt(i)) >>> 0;
-  }
-  return SPEAKER_BADGE_STYLES[hash % SPEAKER_BADGE_STYLES.length];
-}
-
 export const TranscriptBox = React.memo<TranscriptBoxProps>(({
   title,
   text,
   history = [],
   placeholder = "Очікування аудіопотоку...",
   themeColor = "indigo",
-  paralinguisticTag,
-  speakerId,
-  speakerLabel,
   onClear,
 }) => {
   const [copied, setCopied] = useState<boolean>(false);
@@ -102,7 +57,6 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
     }
   };
 
-  // Scroll to bottom when history updates and modal is open
   useEffect(() => {
     if (isModalOpen && historyEndRef.current) {
       historyEndRef.current.scrollIntoView({ behavior: "smooth" });
@@ -120,7 +74,6 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
     }
   };
 
-  // Clean formatted paragraphs without timestamps
   const paragraphs = useMemo(() => {
     if (history && history.length > 0) {
       return history.map((h) => h.text.trim()).filter(Boolean);
@@ -166,14 +119,6 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
   const fullTextContent = getFullText();
   const wordCount = fullTextContent ? fullTextContent.split(/\s+/).filter(Boolean).length : 0;
   const charCount = fullTextContent.length;
-  const paralinguisticBadge =
-    paralinguisticTag && paralinguisticTag !== "neutral"
-      ? PARALINGUISTIC_BADGES[paralinguisticTag]
-      : null;
-  const trimmedSpeakerLabel = speakerLabel?.trim() || "";
-  const speakerBadgeStyle = trimmedSpeakerLabel
-    ? getSpeakerBadgeStyle(speakerId || trimmedSpeakerLabel)
-    : null;
 
   return (
     <>
@@ -190,24 +135,9 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
                 Live
               </span>
             )}
-            {trimmedSpeakerLabel && speakerBadgeStyle && (
-              <span
-                className={`inline-flex items-center text-[10px] font-medium px-2 py-0.5 rounded-full border ${speakerBadgeStyle}`}
-              >
-                {trimmedSpeakerLabel}
-              </span>
-            )}
-            {paralinguisticBadge && (
-              <span
-                className={`inline-flex items-center text-[10px] font-medium px-2 py-0.5 rounded-full border ${paralinguisticBadge.className}`}
-              >
-                {paralinguisticBadge.label}
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-1.5">
-            {/* Expand Full History Button */}
             <button
               type="button"
               onClick={() => setIsModalOpen(true)}
@@ -223,7 +153,6 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
               )}
             </button>
 
-            {/* Quick Copy Live Button */}
             {text && (
               <button
                 type="button"
@@ -274,9 +203,7 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
                 </div>
               </div>
 
-              {/* Action Toolbar */}
               <div className="flex items-center gap-2">
-                {/* Font Size Adjuster */}
                 <div className="flex items-center bg-slate-800/80 rounded-lg p-0.5 border border-slate-700">
                   <button
                     type="button"
@@ -355,7 +282,7 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
               </div>
             </div>
 
-            {/* Modal Body: Book / Article Reader View */}
+            {/* Modal Body */}
             <div className={`flex-1 overflow-y-auto p-6 md:p-8 space-y-4 bg-slate-950/70 ${FONT_SIZE_CLASSES[fontSize]} font-sans selection:bg-indigo-500/30`}>
               {paragraphs.length > 0 ? (
                 <>
@@ -407,10 +334,7 @@ export const TranscriptBox = React.memo<TranscriptBoxProps>(({
   );
 }, (prev, next) => {
   return prev.text === next.text &&
-         prev.history?.length === next.history?.length &&
+         prev.history === next.history &&
          prev.title === next.title &&
-         prev.themeColor === next.themeColor &&
-         prev.paralinguisticTag === next.paralinguisticTag &&
-         prev.speakerId === next.speakerId &&
-         prev.speakerLabel === next.speakerLabel;
+         prev.themeColor === next.themeColor;
 });

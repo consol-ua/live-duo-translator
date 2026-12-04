@@ -20,7 +20,7 @@ from audio_support import AudioInputQueue, AudioOverload, CapturedAudio, Playbac
 
 class BufferTests(unittest.TestCase):
     def test_requested_jitter_threshold_and_short_final_turn(self):
-        for target in (40, 75, 150, 300):
+        for target in (20, 40, 75, 150, 300):
             with self.subTest(target=target):
                 buffer = AudioStreamBuffer(16000, target)
                 count = target * 16
@@ -28,6 +28,9 @@ class BufferTests(unittest.TestCase):
                 self.assertIsNone(buffer.pop(320))
                 buffer.push(np.ones(1, dtype=np.int16))
                 self.assertIsNotNone(buffer.pop(320))
+        immediate = AudioStreamBuffer(16000, jitter_buffer_ms=0, min_jitter_ms=0)
+        immediate.push(np.ones(160, dtype=np.int16))
+        self.assertIsNotNone(immediate.pop(320))
         buffer = AudioStreamBuffer(16000, 300)
         expected = np.arange(1, 101, dtype=np.int16)
         buffer.push(expected)
@@ -279,8 +282,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.model, 'gemini-4-live-translate')
         self.assertEqual(self.connect_kwargs.get('model'), 'gemini-4-live-translate')
 
-        custom = GeminiLiveAudioSession(api_key='', model='gemini-3.5-live-translate-preview')
-        self.assertEqual(custom.model, 'gemini-3.5-live-translate-preview')
+        custom = GeminiLiveAudioSession(api_key='', model='gemini-4-live-translate', voice_name='Puck')
+        self.assertEqual(custom.model, 'gemini-4-live-translate')
         custom.api_key = 'test-placeholder'
         custom_kwargs = {}
         fake_custom = FakeLiveSession()
@@ -292,15 +295,39 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(custom.run(queue))
         await asyncio.sleep(0)
         try:
-            self.assertEqual(custom_kwargs.get('model'), 'gemini-3.5-live-translate-preview')
+            self.assertEqual(custom_kwargs.get('model'), 'gemini-4-live-translate')
+            cfg = custom_kwargs.get('config')
+            self.assertIsNotNone(cfg.speech_config)
+            self.assertEqual(cfg.speech_config.voice_config.prebuilt_voice_config.voice_name, 'Puck')
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def test_live_config_omits_temperature(self):
+    async def test_gemini4_live_translate_config_and_resumption(self):
         config = self.connect_kwargs.get('config')
         self.assertIsNotNone(config)
         self.assertIsNone(config.temperature)
+        self.assertIsNone(config.tools)
+        self.assertIsNone(config.system_instruction)
+        self.assertIsNone(config.speech_config)
+        self.assertIsNotNone(config.http_options)
+        self.assertEqual(config.http_options.api_version, 'v1beta')
+        self.assertIsNotNone(config.translation_config)
+        self.assertEqual(config.translation_config.target_language_code, 'uk')
+        self.assertFalse(config.translation_config.echo_target_language)
+        self.assertIsNotNone(config.context_window_compression)
+        self.assertIsNotNone(config.session_resumption)
+
+        await self.fake.responses.put(types.LiveServerMessage(
+            session_resumption_update=types.LiveServerSessionResumptionUpdate(
+                resumable=True,
+                new_handle='resume-handle-123',
+            )
+        ))
+        await self.speak()
+        await self.fake.respond(np.ones(240, dtype=np.int16), 'ok')
+        await self.wait_for_turns(1)
+        self.assertEqual(self.session._resume_handle, 'resume-handle-123')
 
     async def test_leading_silence_frames_do_not_suppress_latency_measurement(self):
         # Model may emit zero-amplitude PCM frames during initial silence before speech.
@@ -343,6 +370,7 @@ class FakeStream:
         self.closed = True
 
     def get_output_latency(self):
+        self.latency_calls = getattr(self, 'latency_calls', 0) + 1
         return .01
 
 
@@ -430,6 +458,19 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         # Must not raise OSError
         self.engine.stop_call()
         self.assertIsNone(self.engine.call_virtual_mic_stream)
+
+    async def test_output_latency_cached_once_on_stream_open(self):
+        self.engine.start_call(call_virtual_mic_index=1)
+        output = self.engine.call_virtual_mic_stream
+        self.assertEqual(output.latency_calls, 1)
+        self.engine.start_playback(outgoing=True)
+        self.engine.push_outgoing_tts_chunk(np.ones(960, dtype=np.int16))
+        self.engine.outgoing_playback_buffer.flush()
+        async with asyncio.timeout(1):
+            while len(output.writes) < 2:
+                await asyncio.sleep(.005)
+        self.assertEqual(output.latency_calls, 1)
+        await self.engine.graceful_stop_call(timeout=1)
 
 
 if __name__ == '__main__':

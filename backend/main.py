@@ -1,11 +1,13 @@
-import os
 import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+from datetime import datetime
 import logging
 from logging.handlers import RotatingFileHandler
-from contextlib import asynccontextmanager
+import os
 from pathlib import Path
-from typing import Optional, Set, List, Dict
-from datetime import datetime
+from typing import Dict, Set
+
 from dotenv import load_dotenv
 
 # Load .env file from backend or root directory
@@ -15,34 +17,45 @@ if env_path.exists():
 else:
     load_dotenv()
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
 
-from audio_engine import DualChannelAudioEngine
 from ai_pipeline import GeminiLiveAudioSession
-from domains.duplex import DuplexMode
-from domains.evaluation import NoiseScenario
-from domains.tools import AsyncToolRunner, DomainGlossary
+from audio_engine import DualChannelAudioEngine
+from domains.session import (
+    AVAILABLE_SAMPLES,
+    AppState,
+    CallStartRequest,
+    ConnectionManager,
+    DubbingStartRequest,
+    DuckingRequest,
+    JitterBufferRequest,
+    MicTestStartRequest,
+    SampleStartRequest,
+    update_transcript_history,
+)
+from domains.translation import AUTO_VOICE_ID, AVAILABLE_VOICES, VALID_VOICE_NAMES
 
-# Setup Logging
+# Setup Logging (prevent duplicate handlers/propagation)
 LOGS_DIR = Path(__file__).parent / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOGS_DIR / "app.log"
 
 logger = logging.getLogger("gemini_translator")
 logger.setLevel(logging.INFO)
-file_handler = RotatingFileHandler(LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3)
-file_handler.setFormatter(
-    logging.Formatter("[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s")
-)
-logger.addHandler(file_handler)
-
-from collections import deque
+logger.propagate = False
+if not logger.handlers:
+    file_handler = RotatingFileHandler(LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3)
+    file_handler.setFormatter(
+        logging.Formatter("[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s")
+    )
+    logger.addHandler(file_handler)
 
 MAX_IN_MEMORY_LOGS = 150
 in_memory_logs: deque[Dict[str, str]] = deque(maxlen=MAX_IN_MEMORY_LOGS)
+state = AppState()
+
 
 def add_log_entry(level: str, message: str, source: str = "system") -> None:
     now_str = datetime.now().strftime("%H:%M:%S")
@@ -53,6 +66,7 @@ def add_log_entry(level: str, message: str, source: str = "system") -> None:
         "source": source,
     }
     in_memory_logs.append(entry)
+    state.logs_version += 1
 
     if level.upper() == "ERROR":
         logger.error(f"[{source}] {message}")
@@ -60,6 +74,7 @@ def add_log_entry(level: str, message: str, source: str = "system") -> None:
         logger.warning(f"[{source}] {message}")
     else:
         logger.info(f"[{source}] {message}")
+
 
 add_log_entry("INFO", "Сервер перекладача успішно ініціалізовано.", "system")
 
@@ -96,7 +111,6 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    # TODO: Restrict origins for production deployment
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
@@ -105,22 +119,19 @@ app.add_middleware(
 
 # Global Audio Engine
 audio_engine = DualChannelAudioEngine()
-tool_runner = AsyncToolRunner(glossary=DomainGlossary())
 
 # Global AI Sessions
 outgoing_ai = GeminiLiveAudioSession(
     api_key=os.environ.get("GEMINI_API_KEY", ""),
     target_lang="en",
-    voice_name="Puck",
+    voice_name=AUTO_VOICE_ID,
     channel_name="outgoing",
-    tool_runner=tool_runner,
 )
 incoming_ai = GeminiLiveAudioSession(
     api_key=os.environ.get("GEMINI_API_KEY", ""),
     target_lang="uk",
-    voice_name="Aoede",
+    voice_name=AUTO_VOICE_ID,
     channel_name="incoming",
-    tool_runner=tool_runner,
 )
 
 # Audio Queue routing
@@ -130,190 +141,54 @@ incoming_ai.on_audio_chunk = audio_engine.push_incoming_tts_chunk
 outgoing_ai.on_interrupt = audio_engine.outgoing_playback_buffer.clear
 incoming_ai.on_interrupt = audio_engine.incoming_playback_buffer.clear
 
-# Supported Neural Voices in Gemini Live
-AVAILABLE_VOICES = [
-    {"id": "Puck", "label": "Puck (Чоловічий / Енергійний, природний)", "gender": "male"},
-    {"id": "Charon", "label": "Charon (Чоловічий / Впевнений, спокійний)", "gender": "male"},
-    {"id": "Fenrir", "label": "Fenrir (Чоловічий / Низький тембр)", "gender": "male"},
-    {"id": "Aoede", "label": "Aoede (Жіночий / Виразний, глибокий)", "gender": "female"},
-    {"id": "Kore", "label": "Kore (Жіночий / Спокійний, м'який)", "gender": "female"},
-]
-VALID_VOICE_IDS = {v["id"] for v in AVAILABLE_VOICES}
-
-# Request Models
-class CallStartRequest(BaseModel):
-    my_mic_index: Optional[int] = None
-    call_virtual_mic_index: Optional[int] = None
-    call_input_index: Optional[int] = None
-    headphones_index: Optional[int] = None
-    partner_lang: str = "en"
-    outgoing_voice: str = "Puck"
-    incoming_voice: str = "Aoede"
-    ducking_factor: float = 0.2
-    jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
-    noise_suppression: bool = True
-    speaker_lock: bool = False
-    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
-    prosody_transfer: bool = True
-    enable_tools: bool = True
-    api_key: Optional[str] = None
-
-class SampleStartRequest(BaseModel):
-    sample_id: str
-    headphones_index: Optional[int] = None
-    ducking_factor: float = 0.2
-    jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
-    partner_lang: str = "en"
-    voice_name: str = "Aoede"
-    noise_scenario: NoiseScenario = NoiseScenario.NONE
-    snr_db: float = Field(default=10.0, ge=-5.0, le=20.0)
-    noise_suppression: bool = True
-    speaker_lock: bool = False
-    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
-    prosody_transfer: bool = True
-    enable_tools: bool = True
-    api_key: Optional[str] = None
-
-class DubbingStartRequest(BaseModel):
-    input_device_index: Optional[int] = None
-    headphones_index: Optional[int] = None
-    source_lang: str = "en"
-    voice_name: str = "Aoede"
-    ducking_factor: float = 0.2
-    jitter_buffer_ms: int = Field(default=40, ge=30, le=300)
-    noise_suppression: bool = True
-    speaker_lock: bool = False
-    duplex_mode: DuplexMode = DuplexMode.STRICT_INTERPRETER
-    prosody_transfer: bool = True
-    enable_tools: bool = True
-    api_key: Optional[str] = None
-
-class MicTestStartRequest(BaseModel):
-    mic_index: Optional[int] = None
-    partner_lang: str = "en"
-    voice_name: str = "Puck"
-    api_key: Optional[str] = None
-
-class DuckingRequest(BaseModel):
-    ducking_factor: float
-
-class JitterBufferRequest(BaseModel):
-    jitter_buffer_ms: int = Field(ge=30, le=300)
-
-class AppState:
-    def __init__(self) -> None:
-        self.is_call_active: bool = False
-        self.is_dubbing_active: bool = False
-        self.is_testing_active: bool = False
-        self.is_mic_test_active: bool = False
-        self.active_sample_id: Optional[str] = None
-        self.partner_lang: str = "en"
-        self.outgoing_voice: str = "Puck"
-        self.incoming_voice: str = "Aoede"
-        self.jitter_buffer_ms: int = 40
-        self.last_error: Optional[str] = None
-        self.mic_test_latency_ms: Optional[int] = None
-        self.is_stopping: bool = False
-
-        # Outgoing (My Voice: UA -> Target)
-        self.outgoing_stt: str = ""
-        self.outgoing_translation: str = ""
-        self.outgoing_volume_db: float = -100.0
-        self.outgoing_stt_history: List[Dict[str, str]] = []
-        self.outgoing_trans_history: List[Dict[str, str]] = []
-
-        # Incoming (Call / Sample: Target -> UA)
-        self.incoming_stt: str = ""
-        self.incoming_translation: str = ""
-        self.incoming_volume_db: float = -100.0
-        self.is_incoming_ducking: bool = False
-        self.incoming_stt_history: List[Dict[str, str]] = []
-        self.incoming_trans_history: List[Dict[str, str]] = []
-
-state = AppState()
-
-def update_transcript_history(
-    history: List[Dict[str, str]],
-    new_text: str,
-    max_entries: int = 150
-) -> None:
-    text_clean = new_text.strip()
-    if not text_clean:
-        return
-    now_str = datetime.now().strftime("%H:%M:%S")
-
-    if not history:
-        history.append({"timestamp": now_str, "text": text_clean})
-    else:
-        last_entry = history[-1]
-        # If new_text is an extension or continuation of the last entry
-        if text_clean.startswith(last_entry["text"]) or last_entry["text"].startswith(text_clean):
-            last_entry["text"] = text_clean
-        else:
-            # New distinct sentence or speech turn
-            history.append({"timestamp": now_str, "text": text_clean})
-
-    if len(history) > max_entries:
-        history.pop(0)
-
-# WebSocket Manager
-class ConnectionManager:
-    def __init__(self) -> None:
-        self.active_connections: Set[WebSocket] = set()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
-        self.active_connections.add(websocket)
-
-    def disconnect(self, websocket: WebSocket) -> None:
-        self.active_connections.remove(websocket)
-
-    async def broadcast(self, message: dict) -> None:
-        for connection in list(self.active_connections):
-            try:
-                await connection.send_json(message)
-            except Exception:
-                self.active_connections.discard(connection)
-
 manager = ConnectionManager()
+
 
 # Hook up Telemetry Callbacks
 def on_outgoing_telemetry(db: float) -> None:
     state.outgoing_volume_db = db
 
+
 def on_incoming_telemetry(db: float, is_ducking: bool) -> None:
     state.incoming_volume_db = db
     state.is_incoming_ducking = is_ducking
 
+
 audio_engine.outgoing_telemetry_cb = on_outgoing_telemetry
 audio_engine.incoming_telemetry_cb = on_incoming_telemetry
+
 
 # Hook up AI STT & Translation Callbacks
 def on_out_stt(text: str, is_final: bool) -> None:
     state.outgoing_stt = text
-    if text:
-        update_transcript_history(state.outgoing_stt_history, text)
+    if text and update_transcript_history(state.outgoing_stt_history, text):
+        state.history_version += 1
+
 
 def on_out_trans(text: str) -> None:
     state.outgoing_translation = text
-    if text:
-        update_transcript_history(state.outgoing_trans_history, text)
+    if text and update_transcript_history(state.outgoing_trans_history, text):
+        state.history_version += 1
+
 
 def on_in_stt(text: str, is_final: bool) -> None:
     state.incoming_stt = text
-    if text:
-        update_transcript_history(state.incoming_stt_history, text)
+    if text and update_transcript_history(state.incoming_stt_history, text):
+        state.history_version += 1
+
 
 def on_in_trans(text: str) -> None:
     state.incoming_translation = text
-    if text:
-        update_transcript_history(state.incoming_trans_history, text)
+    if text and update_transcript_history(state.incoming_trans_history, text):
+        state.history_version += 1
+
 
 def on_ai_error(error_msg: str, error_type: str) -> None:
     state.last_error = error_msg
     add_log_entry("ERROR", error_msg, f"GeminiAPI:{error_type}")
     if error_type != "NO_API_KEY" and not state.is_stopping:
         asyncio.create_task(stop_failed_session())
+
 
 outgoing_ai.on_stt_result = on_out_stt
 outgoing_ai.on_translated_result = on_out_trans
@@ -329,115 +204,96 @@ audio_engine.on_audio_error = on_ai_error
 audio_engine.on_outgoing_playback = outgoing_ai.mark_playback
 audio_engine.on_incoming_playback = incoming_ai.mark_playback
 
-def audio_metrics():
-    return {**audio_engine.diagnostics(),
-            "outgoing_latency": outgoing_ai.metrics(), "incoming_latency": incoming_ai.metrics()}
 
-# Meters update at 10 Hz; audio never travels through this UI WebSocket.
+def audio_metrics():
+    return {
+        **audio_engine.diagnostics(),
+        "outgoing_latency": outgoing_ai.metrics(),
+        "incoming_latency": incoming_ai.metrics(),
+    }
+
+
+def build_ws_payload(include_history: bool, include_logs: bool, include_metrics: bool) -> dict:
+    outgoing_payload = {
+        "stt_text": state.outgoing_stt,
+        "translated_text": state.outgoing_translation,
+        "volume_db": round(state.outgoing_volume_db, 1),
+    }
+    incoming_payload = {
+        "stt_text": state.incoming_stt,
+        "translated_text": state.incoming_translation,
+        "volume_db": round(state.incoming_volume_db, 1),
+        "is_ducking": state.is_incoming_ducking,
+    }
+    if include_history:
+        outgoing_payload["stt_history"] = list(state.outgoing_stt_history)
+        outgoing_payload["translated_history"] = list(state.outgoing_trans_history)
+        incoming_payload["stt_history"] = list(state.incoming_stt_history)
+        incoming_payload["translated_history"] = list(state.incoming_trans_history)
+
+    payload = {
+        "is_call_active": state.is_call_active,
+        "is_dubbing_active": state.is_dubbing_active,
+        "is_testing_active": state.is_testing_active,
+        "is_mic_test_active": state.is_mic_test_active,
+        "active_sample_id": state.active_sample_id,
+        "partner_lang": state.partner_lang,
+        "outgoing_voice": state.outgoing_voice,
+        "incoming_voice": state.incoming_voice,
+        "jitter_buffer_ms": state.jitter_buffer_ms,
+        "mic_test_latency_ms": state.mic_test_latency_ms,
+        "is_stopping": state.is_stopping,
+        "last_error": state.last_error,
+        "outgoing": outgoing_payload,
+        "incoming": incoming_payload,
+    }
+    if include_metrics:
+        payload["audio_metrics"] = audio_metrics()
+    if include_logs:
+        payload["logs"] = list(in_memory_logs)[-40:]
+    return payload
+
+
+# Meters update at 10 Hz; heavy audio_metrics at 2 Hz; history/logs only on change.
 async def state_broadcast_loop() -> None:
+    tick = 0
     while True:
         if manager.active_connections:
-            diarization_snapshot = audio_engine.speaker_tracker.snapshot()
-            payload = {
-                "is_call_active": state.is_call_active,
-                "is_dubbing_active": state.is_dubbing_active,
-                "is_testing_active": state.is_testing_active,
-                "is_mic_test_active": state.is_mic_test_active,
-                "active_sample_id": state.active_sample_id,
-                "partner_lang": state.partner_lang,
-                "outgoing_voice": state.outgoing_voice,
-                "incoming_voice": state.incoming_voice,
-                "jitter_buffer_ms": state.jitter_buffer_ms,
-                "mic_test_latency_ms": state.mic_test_latency_ms,
-                "audio_metrics": audio_metrics(),
-                "evaluation": audio_engine.evaluation_tracker.snapshot(),
-                "acoustics": audio_engine.acoustic_filter.snapshot(),
-                "diarization": diarization_snapshot,
-                "action_items": tool_runner.snapshot_action_items(),
-                "duplex": {
-                    "mode": outgoing_ai.duplex_mode.value,
-                    "interruption_count": outgoing_ai.duplex_metrics.interruption_count + incoming_ai.duplex_metrics.interruption_count,
-                    "last_barge_in_recovery_ms": (
-                        incoming_ai.duplex_metrics.last_barge_in_recovery_ms
-                        if incoming_ai.duplex_metrics.last_barge_in_recovery_ms is not None
-                        else outgoing_ai.duplex_metrics.last_barge_in_recovery_ms
-                    ),
-                },
-                "is_stopping": state.is_stopping,
-                "last_error": state.last_error,
-                "logs": list(in_memory_logs)[-40:],
-                "outgoing": {
-                    "stt_text": state.outgoing_stt,
-                    "translated_text": state.outgoing_translation,
-                    "stt_history": state.outgoing_stt_history,
-                    "translated_history": state.outgoing_trans_history,
-                    "volume_db": round(state.outgoing_volume_db, 1),
-                    "paralinguistic_tag": audio_engine.outgoing_prosody.current_tag.value,
-                },
-                "incoming": {
-                    "stt_text": state.incoming_stt,
-                    "translated_text": state.incoming_translation,
-                    "stt_history": state.incoming_stt_history,
-                    "translated_history": state.incoming_trans_history,
-                    "volume_db": round(state.incoming_volume_db, 1),
-                    "is_ducking": state.is_incoming_ducking,
-                    "paralinguistic_tag": audio_engine.incoming_prosody.current_tag.value,
-                    "speaker_id": diarization_snapshot.get("active_speaker_id"),
-                    "speaker_label": diarization_snapshot.get("active_speaker_label"),
-                },
-            }
-            await manager.broadcast(payload)
+            include_metrics = (tick % 5) == 0
+            await manager.broadcast_state(
+                history_version=state.history_version,
+                logs_version=state.logs_version,
+                include_metrics=include_metrics,
+                build_payload=build_ws_payload,
+            )
+            tick += 1
         await asyncio.sleep(0.1)
 
-# Built-in Samples Metadata
+
 SAMPLES_DIR = Path(__file__).parent / "samples"
-AVAILABLE_SAMPLES = [
-    {
-        "id": "it_standup",
-        "title": "IT Daily Standup",
-        "category": "IT & Team",
-        "description": "Daily status report: backend microservices, DB queries optimization, WebSocket integration.",
-        "filename": "it_standup.wav",
-        "transcript_original": "Hey team, good morning. Yesterday I finished refactoring the backend microservices and optimized several slow database queries. Today I'm focusing on the WebSocket telemetry integration and running end-to-end latency benchmarks. No blockers on my end.",
-        "transcript_translated": "Всім привіт, доброго ранку. Вчора я завершив рефакторинг бекенд-мікросервісів та оптимізував кілька повільних запитів до бази даних. Сьогодні я зосереджуюсь на інтеграції телеметрії через WebSocket та тестуванні затримок. З мого боку блокерів немає.",
-    },
-    {
-        "id": "tech_interview",
-        "title": "System Architecture Interview",
-        "category": "Job Interview",
-        "description": "Technical question about high-load distributed streaming and geographic failover.",
-        "filename": "tech_interview.wav",
-        "transcript_original": "Could you explain your architectural approach to designing a high-load, low-latency audio streaming pipeline with multi-region failover and automatic jitter buffer synchronization?",
-        "transcript_translated": "Чи могли б ви пояснити свій архітектурний підхід до проєктування високонавантаженого аудіострімінгу з низькою затримкою, географічним резервуванням та автоматичною синхронізацією джиттер-буфера?",
-    },
-    {
-        "id": "small_talk",
-        "title": "Casual Small Talk",
-        "category": "General Conversation",
-        "description": "Friendly conversation about weekly activities, pleasant weather, and weekend plans.",
-        "filename": "small_talk.wav",
-        "transcript_original": "Hi there! The weather has been great all week. Are you planning any outdoor activities or weekend trips?",
-        "transcript_translated": "Привіт! Погода весь тиждень чудова. Чи плануєш щось на відкритому повітрі або поїздку на вихідні?",
-    },
-]
+
 
 @app.get("/devices")
 def get_devices():
     return {"devices": audio_engine.list_devices()}
 
+
 @app.get("/voices")
 def get_voices():
     return {"voices": AVAILABLE_VOICES}
 
+
 @app.get("/samples")
 def get_samples():
     return {"samples": AVAILABLE_SAMPLES}
+
 
 # Active task tracking for safe async shutdown
 active_call_tasks: Set[asyncio.Task] = set()
 active_dubbing_tasks: Set[asyncio.Task] = set()
 active_sample_tasks: Set[asyncio.Task] = set()
 active_mic_test_tasks: Set[asyncio.Task] = set()
+
 
 async def cancel_tasks(task_set: Set[asyncio.Task]) -> None:
     tasks = list(task_set)
@@ -448,22 +304,27 @@ async def cancel_tasks(task_set: Set[asyncio.Task]) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
     task_set.clear()
 
+
 @app.get("/metrics")
 async def get_metrics():
     return audio_metrics()
+
 
 @app.get("/logs")
 def get_logs():
     return {"logs": list(in_memory_logs)}
 
+
 session_stop_lock = asyncio.Lock()
 
-async def finish_audio_tasks(tasks, sessions, drain_timeout: float = 10.0):
+
+async def finish_audio_tasks(tasks, sessions, drain_timeout: float = 5.0):
     captures = [task for task in tasks if task.get_name().startswith("capture-")]
     if captures:
         await asyncio.gather(*captures, return_exceptions=True)
     results = await asyncio.gather(*(session.finish(queue, drain_timeout) for session, queue in sessions))
     return all(results)
+
 
 async def stop_failed_session():
     try:
@@ -478,6 +339,7 @@ async def stop_failed_session():
     except Exception as e:
         logger.error(f"Помилка при зупинці сесії після збою: {e}")
 
+
 @app.post("/call/start")
 async def start_call(req: CallStartRequest):
     if state.is_stopping or state.is_call_active or state.is_dubbing_active or state.is_testing_active or state.is_mic_test_active:
@@ -487,9 +349,9 @@ async def start_call(req: CallStartRequest):
         state.last_error = "Оберіть віртуальний мікрофон для відтворення вихідного перекладу."
         raise HTTPException(status_code=400, detail=state.last_error)
 
-    if req.outgoing_voice not in VALID_VOICE_IDS:
+    if req.outgoing_voice not in VALID_VOICE_NAMES:
         raise HTTPException(status_code=400, detail=f"Невідомий голос для виходу: {req.outgoing_voice}")
-    if req.incoming_voice not in VALID_VOICE_IDS:
+    if req.incoming_voice not in VALID_VOICE_NAMES:
         raise HTTPException(status_code=400, detail=f"Невідомий голос для входу: {req.incoming_voice}")
 
     state.last_error = None
@@ -504,20 +366,12 @@ async def start_call(req: CallStartRequest):
 
     outgoing_ai.target_lang = req.partner_lang
     outgoing_ai.set_voice(req.outgoing_voice)
-    outgoing_ai.duplex_mode = req.duplex_mode
-    outgoing_ai.prosody_transfer = req.prosody_transfer
-    outgoing_ai.enable_tools = req.enable_tools
 
     incoming_ai.target_lang = "uk"
     incoming_ai.set_voice(req.incoming_voice)
-    incoming_ai.duplex_mode = req.duplex_mode
-    incoming_ai.prosody_transfer = req.prosody_transfer
-    incoming_ai.enable_tools = req.enable_tools
-    tool_runner.reset()
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
-    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.outgoing_stt = ""
     state.outgoing_translation = ""
@@ -527,6 +381,7 @@ async def start_call(req: CallStartRequest):
     state.outgoing_trans_history = []
     state.incoming_stt_history = []
     state.incoming_trans_history = []
+    state.history_version += 1
 
     add_log_entry(
         "INFO",
@@ -558,6 +413,7 @@ async def start_call(req: CallStartRequest):
     state.is_call_active = True
     return {"status": "call_started"}
 
+
 @app.post("/call/stop")
 async def stop_call():
     async with session_stop_lock:
@@ -566,7 +422,11 @@ async def stop_call():
         state.is_stopping = True
         try:
             audio_engine.is_call_running = False
-            complete = await finish_audio_tasks(active_call_tasks, [(outgoing_ai, audio_engine.outgoing_input_queue), (incoming_ai, audio_engine.incoming_input_queue)])
+            complete = await finish_audio_tasks(
+                active_call_tasks,
+                [(outgoing_ai, audio_engine.outgoing_input_queue), (incoming_ai, audio_engine.incoming_input_queue)],
+                drain_timeout=5.0,
+            )
             played = await audio_engine.graceful_stop_call()
             complete = complete and played
         finally:
@@ -574,6 +434,7 @@ async def stop_call():
             state.is_call_active = state.is_stopping = False
     add_log_entry("INFO", "Синхронний дзвінок зупинено.", "call")
     return {"status": "call_stopped", "complete": complete}
+
 
 # Media / YouTube Dubbing Endpoints
 @app.post("/dubbing/start")
@@ -585,7 +446,7 @@ async def start_dubbing(req: DubbingStartRequest):
         state.last_error = "Оберіть аудіовхід для дублювання."
         raise HTTPException(status_code=400, detail=state.last_error)
 
-    if req.voice_name not in VALID_VOICE_IDS:
+    if req.voice_name not in VALID_VOICE_NAMES:
         raise HTTPException(status_code=400, detail=f"Невідомий голос для дубляжу: {req.voice_name}")
 
     state.last_error = None
@@ -594,9 +455,6 @@ async def start_dubbing(req: DubbingStartRequest):
     incoming_ai.target_lang = "uk"
     if not incoming_ai.set_voice(req.voice_name):
         add_log_entry("WARN", f"Голос '{req.voice_name}' не застосовано (попередня сесія ще активна).", "dubbing")
-    incoming_ai.duplex_mode = req.duplex_mode
-    incoming_ai.prosody_transfer = req.prosody_transfer
-    incoming_ai.enable_tools = False
 
     state.partner_lang = req.source_lang
     state.incoming_voice = req.voice_name
@@ -604,12 +462,12 @@ async def start_dubbing(req: DubbingStartRequest):
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
-    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.incoming_stt = ""
     state.incoming_translation = ""
     state.incoming_stt_history = []
     state.incoming_trans_history = []
+    state.history_version += 1
     state.is_dubbing_active = True
 
     add_log_entry(
@@ -638,6 +496,7 @@ async def start_dubbing(req: DubbingStartRequest):
 
     return {"status": "dubbing_started"}
 
+
 @app.post("/dubbing/stop")
 async def stop_dubbing():
     async with session_stop_lock:
@@ -646,9 +505,11 @@ async def stop_dubbing():
         state.is_stopping = True
         try:
             audio_engine.is_dubbing_running = False
-            # Video audio is continuous: the model may never close the last turn,
-            # so keep the drain short — the user explicitly asked to stop.
-            complete = await finish_audio_tasks(active_dubbing_tasks, [(incoming_ai, audio_engine.incoming_input_queue)], drain_timeout=3.0)
+            complete = await finish_audio_tasks(
+                active_dubbing_tasks,
+                [(incoming_ai, audio_engine.incoming_input_queue)],
+                drain_timeout=2.0,
+            )
             played = await audio_engine.graceful_stop_dubbing()
             complete = complete and played
         finally:
@@ -657,12 +518,13 @@ async def stop_dubbing():
     add_log_entry("INFO", "Дублювання відео зупинено.", "dubbing")
     return {"status": "dubbing_stopped", "complete": complete}
 
+
 @app.post("/samples/start")
 async def start_sample_test(req: SampleStartRequest):
     if state.is_stopping or state.is_call_active or state.is_dubbing_active or state.is_testing_active or state.is_mic_test_active:
         return {"status": "already_running"}
 
-    if req.voice_name not in VALID_VOICE_IDS:
+    if req.voice_name not in VALID_VOICE_NAMES:
         raise HTTPException(status_code=400, detail=f"Невідомий голос для тестування: {req.voice_name}")
 
     sample_meta = next((s for s in AVAILABLE_SAMPLES if s["id"] == req.sample_id), None)
@@ -685,21 +547,16 @@ async def start_sample_test(req: SampleStartRequest):
 
     audio_engine.set_ducking_factor(req.ducking_factor)
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
-    audio_engine.configure_acoustics(req.noise_suppression, req.speaker_lock)
 
     state.incoming_stt = ""
     state.incoming_translation = ""
     state.incoming_stt_history = []
     state.incoming_trans_history = []
+    state.history_version += 1
     state.active_sample_id = req.sample_id
     state.is_testing_active = True
 
-    noise_info = (
-        f", шум: {req.noise_scenario.value} (SNR {req.snr_db:+.0f} dB)"
-        if req.noise_scenario != NoiseScenario.NONE
-        else ""
-    )
-    add_log_entry("INFO", f"Запуск семплу '{sample_meta['title']}' (голос: {req.voice_name}{noise_info}).", "sample")
+    add_log_entry("INFO", f"Запуск семплу '{sample_meta['title']}' (голос: {req.voice_name}).", "sample")
 
     try:
         audio_engine.start_sample_test(headphones_index=req.headphones_index)
@@ -718,14 +575,9 @@ async def start_sample_test(req: SampleStartRequest):
     async def run_sample():
         completed = False
         try:
-            await audio_engine.sample_playback_loop(
-                str(sample_path),
-                noise_scenario=req.noise_scenario,
-                snr_db=req.snr_db,
-                apply_acoustics=req.noise_suppression or req.speaker_lock,
-            )
+            await audio_engine.sample_playback_loop(str(sample_path))
             state.is_stopping = True
-            completed = await incoming_ai.finish(audio_engine.incoming_input_queue)
+            completed = await incoming_ai.finish(audio_engine.incoming_input_queue, timeout=5.0)
             played = await audio_engine._finish_playback(timeout=15.0)
             completed = completed and played
         except asyncio.CancelledError:
@@ -747,6 +599,7 @@ async def start_sample_test(req: SampleStartRequest):
 
     return {"status": "sample_testing_started", "sample": sample_meta}
 
+
 @app.post("/samples/stop")
 async def stop_sample_test():
     async with session_stop_lock:
@@ -761,6 +614,7 @@ async def stop_sample_test():
         state.active_sample_id = None
     return {"status": "sample_testing_stopped"}
 
+
 # Microphone Testing Endpoints
 @app.post("/test_mic/start")
 async def start_mic_test_endpoint(req: MicTestStartRequest):
@@ -768,7 +622,7 @@ async def start_mic_test_endpoint(req: MicTestStartRequest):
     if state.is_stopping or state.is_call_active or state.is_dubbing_active or state.is_testing_active or state.is_mic_test_active:
         return {"status": "already_running"}
 
-    if req.voice_name not in VALID_VOICE_IDS:
+    if req.voice_name not in VALID_VOICE_NAMES:
         raise HTTPException(status_code=400, detail=f"Невідомий голос для тесту мікрофона: {req.voice_name}")
 
     state.last_error = None
@@ -783,6 +637,7 @@ async def start_mic_test_endpoint(req: MicTestStartRequest):
     state.outgoing_translation = ""
     state.outgoing_stt_history = []
     state.outgoing_trans_history = []
+    state.history_version += 1
     state.mic_test_latency_ms = None
     state.is_mic_test_active = True
 
@@ -804,6 +659,7 @@ async def start_mic_test_endpoint(req: MicTestStartRequest):
 
     return {"status": "mic_test_started"}
 
+
 @app.post("/test_mic/stop")
 async def stop_mic_test_endpoint():
     """Stop mic test recording and finalize audio file and latency measurement."""
@@ -814,7 +670,11 @@ async def stop_mic_test_endpoint():
         state.is_stopping = True
         try:
             audio_engine.is_mic_test_running = False
-            complete = await finish_audio_tasks(active_mic_test_tasks, [(outgoing_ai, audio_engine.outgoing_input_queue)])
+            complete = await finish_audio_tasks(
+                active_mic_test_tasks,
+                [(outgoing_ai, audio_engine.outgoing_input_queue)],
+                drain_timeout=5.0,
+            )
             file_path = await asyncio.to_thread(audio_engine.stop_mic_test)
         finally:
             await cancel_tasks(active_mic_test_tasks)
@@ -832,6 +692,7 @@ async def stop_mic_test_endpoint():
         "has_audio": file_path is not None,
     }
 
+
 @app.get("/test_mic/audio")
 def get_mic_test_audio():
     """Download or stream recorded mic test translated WAV."""
@@ -840,10 +701,12 @@ def get_mic_test_audio():
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(str(wav_path), media_type="audio/wav")
 
+
 @app.post("/ducking")
 def set_ducking(req: DuckingRequest):
     audio_engine.set_ducking_factor(req.ducking_factor)
     return {"ducking_factor": audio_engine.incoming_ducking_dsp.ducking_factor}
+
 
 @app.post("/jitter_buffer")
 def set_jitter_buffer(req: JitterBufferRequest):
@@ -851,6 +714,7 @@ def set_jitter_buffer(req: JitterBufferRequest):
     audio_engine.set_jitter_buffer_ms(req.jitter_buffer_ms)
     add_log_entry("INFO", f"Розмір Jitter Buffer: {req.jitter_buffer_ms} мс.", "audio")
     return {"jitter_buffer_ms": req.jitter_buffer_ms}
+
 
 @app.post("/transcripts/clear")
 def clear_transcripts_endpoint():
@@ -862,17 +726,32 @@ def clear_transcripts_endpoint():
     state.outgoing_trans_history = []
     state.incoming_stt_history = []
     state.incoming_trans_history = []
+    state.history_version += 1
     return {"status": "cleared"}
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+    initial = build_ws_payload(include_history=True, include_logs=True, include_metrics=True)
+    await manager.connect(
+        websocket,
+        initial_payload=initial,
+        history_version=state.history_version,
+        logs_version=state.logs_version,
+    )
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
+
+    uvicorn.run(
+        "main:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=os.environ.get("UVICORN_RELOAD", "0") == "1",
+    )

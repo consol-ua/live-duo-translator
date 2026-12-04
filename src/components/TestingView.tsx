@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
   AudioDevice,
-  DualBackendState,
   SampleInfo,
   GeminiVoice,
   MicTestResult,
-  NoiseScenario,
 } from "../api";
+import { useBackendState } from "../hooks/useBackendState";
 import { VuMeter } from "./VuMeter";
 import { TranscriptBox } from "./TranscriptBox";
 import {
@@ -26,9 +25,6 @@ import {
   Zap,
   Play,
   Pause,
-  Tv,
-  Activity,
-  ShieldCheck,
 } from "lucide-react";
 
 interface TestingViewProps {
@@ -50,28 +46,11 @@ interface TestingViewProps {
   onDuckingChange: (factor: number) => void;
   jitterBufferMs: number;
   onJitterBufferChange: (ms: number) => void;
-  noiseScenario: NoiseScenario;
-  onSelectNoiseScenario: (scenario: NoiseScenario) => void;
-  snrDb: number;
-  onChangeSnrDb: (snr: number) => void;
-  noiseSuppression: boolean;
-  onToggleNoiseSuppression: (enabled: boolean) => void;
-  speakerLock: boolean;
-  onToggleSpeakerLock: (enabled: boolean) => void;
-  state: DualBackendState;
   isLoading: boolean;
   onToggleSampleTest: () => void;
   onStartMicTest: () => Promise<void>;
   onStopMicTest: () => Promise<MicTestResult | undefined>;
 }
-
-const NOISE_SCENARIO_OPTIONS: ReadonlyArray<{ value: NoiseScenario; label: string }> = [
-  { value: "none", label: "Вимкнено (Чистий студійний звук)" },
-  { value: "tv_dialogue", label: "TV Test: Фоновий телевізор (Діалог)" },
-  { value: "car_cabin", label: "Шум салону автомобіля" },
-  { value: "office_chatter", label: "Шумний офіс / клавіатура" },
-  { value: "hospital_pa", label: "Лікарняні оголошення (PA)" },
-];
 
 export const TestingView = React.memo<TestingViewProps>(({
   samples,
@@ -92,20 +71,18 @@ export const TestingView = React.memo<TestingViewProps>(({
   onDuckingChange,
   jitterBufferMs,
   onJitterBufferChange,
-  noiseScenario,
-  onSelectNoiseScenario,
-  snrDb,
-  onChangeSnrDb,
-  noiseSuppression,
-  onToggleNoiseSuppression,
-  speakerLock,
-  onToggleSpeakerLock,
-  state,
   isLoading,
   onToggleSampleTest,
   onStartMicTest,
   onStopMicTest,
 }) => {
+  const isTestingActive = useBackendState((s) => s.is_testing_active);
+  const isCallActive = useBackendState((s) => s.is_call_active);
+  const isMicTestActive = useBackendState((s) => s.is_mic_test_active);
+  const activeSampleId = useBackendState((s) => s.active_sample_id);
+  const outgoing = useBackendState((s) => s.outgoing);
+  const incoming = useBackendState((s) => s.incoming);
+
   const [subTab, setSubTab] = useState<"samples" | "mic">("samples");
   const [micTestResult, setMicTestResult] = useState<MicTestResult | null>(null);
   const [recordSeconds, setRecordSeconds] = useState<number>(0);
@@ -130,10 +107,9 @@ export const TestingView = React.memo<TestingViewProps>(({
   const inputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_input_channels > 0), [devices]);
   const outputDevices = useMemo(() => devices.filter((d: AudioDevice) => d.max_output_channels > 0), [devices]);
 
-  // Timer during mic test
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
-    if (state.is_mic_test_active) {
+    if (isMicTestActive) {
       setRecordSeconds(0);
       timer = setInterval(() => {
         setRecordSeconds((s) => s + 1);
@@ -142,10 +118,10 @@ export const TestingView = React.memo<TestingViewProps>(({
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [state.is_mic_test_active]);
+  }, [isMicTestActive]);
 
   const handleToggleMicTest = async () => {
-    if (state.is_mic_test_active) {
+    if (isMicTestActive) {
       const res = await onStopMicTest();
       if (res) {
         setMicTestResult(res);
@@ -210,21 +186,18 @@ export const TestingView = React.memo<TestingViewProps>(({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {samples.map((sample) => {
                 const isSelected = selectedSampleId === sample.id;
-                const isPlaying =
-                  state.is_testing_active && state.active_sample_id === sample.id;
+                const isPlaying = isTestingActive && activeSampleId === sample.id;
 
                 return (
                   <div
                     key={sample.id}
-                    onClick={() =>
-                      !state.is_testing_active && onSelectSample(sample.id)
-                    }
+                    onClick={() => !isTestingActive && onSelectSample(sample.id)}
                     className={`p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
                       isSelected
                         ? "bg-slate-900 border-indigo-500 ring-1 ring-indigo-500/50 shadow-indigo-500/10 shadow-lg"
                         : "bg-slate-900/60 border-slate-800 hover:border-slate-700 hover:bg-slate-900"
                     } ${
-                      state.is_testing_active && !isPlaying
+                      isTestingActive && !isPlaying
                         ? "opacity-50 cursor-not-allowed"
                         : ""
                     }`}
@@ -287,7 +260,6 @@ export const TestingView = React.memo<TestingViewProps>(({
 
               {isTranscriptOpen && (
                 <div className="p-4 border-t border-slate-800/80 bg-slate-950/60 grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Original Transcript (EN) */}
                   <div className="bg-slate-900 border border-slate-800/90 rounded-lg p-3 flex flex-col justify-between">
                     <div>
                       <div className="flex items-center justify-between mb-2">
@@ -321,7 +293,6 @@ export const TestingView = React.memo<TestingViewProps>(({
                     </div>
                   </div>
 
-                  {/* Translated Transcript (UA) */}
                   <div className="bg-slate-900 border border-slate-800/90 rounded-lg p-3 flex flex-col justify-between">
                     <div>
                       <div className="flex items-center justify-between mb-2">
@@ -359,165 +330,6 @@ export const TestingView = React.memo<TestingViewProps>(({
             </div>
           )}
 
-          {/* Tofu-1 TV Test & Noise Simulator */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Tv className="w-4 h-4 text-amber-400" />
-                <span className="text-xs font-semibold text-slate-200">
-                  Tofu-1 TV Test &amp; Симулятор фонового шуму
-                </span>
-              </div>
-
-              {state.is_testing_active &&
-                state.evaluation &&
-                state.evaluation.noise_scenario !== "none" && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-400">
-                      <Activity className="w-3 h-3" />
-                      Сигнал:{" "}
-                      {state.evaluation.signal_rms_db !== null
-                        ? `${state.evaluation.signal_rms_db.toFixed(1)} dB`
-                        : "—"}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-amber-400">
-                      <Activity className="w-3 h-3" />
-                      Шум:{" "}
-                      {state.evaluation.injected_noise_rms_db !== null
-                        ? `${state.evaluation.injected_noise_rms_db.toFixed(1)} dB`
-                        : "—"}
-                    </span>
-                  </div>
-                )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-              <div className="space-y-1">
-                <label className="text-[11px] font-medium text-slate-300">
-                  Сценарій фонового шуму
-                </label>
-                <select
-                  value={noiseScenario}
-                  onChange={(e) => onSelectNoiseScenario(e.target.value as NoiseScenario)}
-                  disabled={state.is_testing_active}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
-                >
-                  {NOISE_SCENARIO_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {noiseScenario !== "none" && (
-                <div className="space-y-1">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-medium text-slate-300">
-                      Співвідношення сигнал/шум (SNR)
-                    </label>
-                    <span className="text-[11px] font-mono font-semibold text-amber-400">
-                      {snrDb > 0 ? `+${snrDb} dB` : `${snrDb} dB`}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="-5"
-                    max="20"
-                    step="1"
-                    value={snrDb}
-                    onChange={(e) => onChangeSnrDb(parseInt(e.target.value, 10))}
-                    disabled={state.is_testing_active}
-                    className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500 disabled:opacity-50"
-                  />
-                  <div className="flex justify-between text-[10px] font-mono text-slate-500">
-                    <span>-5 dB (Гучний шум)</span>
-                    <span>+20 dB (Тихий фон)</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Acoustic Protection (Tofu-1) */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-indigo-400" />
-                <span className="text-xs font-semibold text-slate-200">
-                  Акустичний захист (Tofu-1)
-                </span>
-              </div>
-
-              {state.is_testing_active && state.acoustics && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300">
-                    Відхилено чужих фреймів:{" "}
-                    <strong className="text-indigo-400">{state.acoustics.rejected_frames}</strong>
-                  </span>
-                  {(speakerLock || state.acoustics.speaker_lock_enabled) &&
-                    !state.acoustics.has_enrolled_profile && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-300">
-                        Профіль голосу не створено
-                      </span>
-                    )}
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <label
-                className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
-                  state.is_testing_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
-                }`}
-              >
-                <div className="space-y-0.5">
-                  <div className="text-xs font-medium text-slate-200">
-                    Шумопридушення (Noise Separation)
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Приглушує шум авто, клавіатури та фонове оточення.
-                  </p>
-                </div>
-                <div className="relative shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={noiseSuppression}
-                    onChange={(e) => onToggleNoiseSuppression(e.target.checked)}
-                    disabled={state.is_testing_active}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
-                </div>
-              </label>
-
-              <label
-                className={`flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-950/70 border border-slate-800/90 transition-colors ${
-                  state.is_testing_active ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-slate-700"
-                }`}
-              >
-                <div className="space-y-0.5">
-                  <div className="text-xs font-medium text-slate-200">
-                    Захист від сторонніх голосів (Speaker Lock / TV Filter)
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Відфільтровує голоси з ТБ та фону за збереженим профілем голосу.
-                  </p>
-                </div>
-                <div className="relative shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={speakerLock}
-                    onChange={(e) => onToggleSpeakerLock(e.target.checked)}
-                    disabled={state.is_testing_active}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:bg-white after:rounded-full after:transition-transform peer-checked:after:translate-x-4" />
-                </div>
-              </label>
-            </div>
-          </div>
-
           {/* Audio Output & DSP Controls */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm">
             <div className="space-y-3">
@@ -530,7 +342,7 @@ export const TestingView = React.memo<TestingViewProps>(({
                   <select
                     value={headphonesIndex}
                     onChange={(e) => onSelectHeadphones(Number(e.target.value))}
-                    disabled={state.is_testing_active}
+                    disabled={isTestingActive}
                     className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
                   >
                     {outputDevices.map((d) => (
@@ -549,7 +361,7 @@ export const TestingView = React.memo<TestingViewProps>(({
                   <select
                     value={sampleVoice}
                     onChange={(e) => onSelectSampleVoice(e.target.value)}
-                    disabled={state.is_testing_active}
+                    disabled={isTestingActive}
                     className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 font-medium"
                   >
                     {voices.map((v) => (
@@ -563,14 +375,13 @@ export const TestingView = React.memo<TestingViewProps>(({
 
               <VuMeter
                 label="Рівень тестового аудіо"
-                volumeDb={state.incoming.volume_db}
-                isDucking={state.incoming.is_ducking}
+                volumeDb={incoming.volume_db}
+                isDucking={incoming.is_ducking}
                 activeColorClass="bg-emerald-500"
               />
             </div>
 
             <div className="space-y-3">
-              {/* Ducking & Jitter Buffer Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <div className="flex justify-between items-center">
@@ -605,7 +416,7 @@ export const TestingView = React.memo<TestingViewProps>(({
                   </div>
                   <input
                     type="range"
-                    min="40"
+                    min="20"
                     max="300"
                     step="10"
                     value={jitterBufferMs}
@@ -618,14 +429,14 @@ export const TestingView = React.memo<TestingViewProps>(({
               <div className="pt-2">
                 <button
                   onClick={onToggleSampleTest}
-                  disabled={isLoading || state.is_call_active || state.is_mic_test_active}
+                  disabled={isLoading || isCallActive || isMicTestActive}
                   className={`w-full py-2.5 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
-                    state.is_testing_active
+                    isTestingActive
                       ? "bg-rose-600 hover:bg-rose-500 text-white"
                       : "bg-emerald-600 hover:bg-emerald-500 text-white"
                   } disabled:opacity-50`}
                 >
-                  {state.is_testing_active ? (
+                  {isTestingActive ? (
                     <>
                       <StopCircle className="w-4 h-4" /> Зупинити тест
                     </>
@@ -643,15 +454,15 @@ export const TestingView = React.memo<TestingViewProps>(({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <TranscriptBox
               title={`Оригінал із аудіозапису (${partnerLangLabel})`}
-              text={state.incoming.stt_text}
-              history={state.incoming.stt_history}
+              text={incoming.stt_text}
+              history={incoming.stt_history}
               placeholder="Текст із тестового аудіозапису з'явиться тут..."
               themeColor="amber"
             />
             <TranscriptBox
               title={`Синхронний переклад (Українська) [${sampleVoice}]`}
-              text={state.incoming.translated_text}
-              history={state.incoming.translated_history}
+              text={incoming.translated_text}
+              history={incoming.translated_history}
               placeholder="Синхронний український переклад та голос лунатимуть у навушниках до завершення фраз..."
               themeColor="emerald"
             />
@@ -660,7 +471,6 @@ export const TestingView = React.memo<TestingViewProps>(({
       ) : (
         /* MODE 2: MIC TESTING & REVIEW */
         <div className="space-y-6">
-          {/* Controls Card */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
             <div className="flex items-start justify-between border-b border-slate-800 pb-3">
               <div>
@@ -683,7 +493,7 @@ export const TestingView = React.memo<TestingViewProps>(({
                 <select
                   value={myMicIndex}
                   onChange={(e) => onSelectMyMic(Number(e.target.value))}
-                  disabled={state.is_mic_test_active}
+                  disabled={isMicTestActive}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
                 >
                   {inputDevices.map((d) => (
@@ -702,7 +512,7 @@ export const TestingView = React.memo<TestingViewProps>(({
                 <select
                   value={micTestVoice}
                   onChange={(e) => onSelectMicTestVoice(e.target.value)}
-                  disabled={state.is_mic_test_active}
+                  disabled={isMicTestActive}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50 font-medium"
                 >
                   {voices.map((v) => (
@@ -716,12 +526,12 @@ export const TestingView = React.memo<TestingViewProps>(({
 
             <VuMeter
               label="Рівень мікрофона під час тесту"
-              volumeDb={state.outgoing.volume_db}
+              volumeDb={outgoing.volume_db}
               activeColorClass="bg-indigo-500"
             />
 
             <div className="flex items-center justify-between pt-2">
-              {state.is_mic_test_active ? (
+              {isMicTestActive ? (
                 <div className="flex items-center gap-2 text-xs text-rose-400 font-semibold animate-pulse">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
                   Йде запис та синхронний переклад... ({recordSeconds} сек)
@@ -734,14 +544,14 @@ export const TestingView = React.memo<TestingViewProps>(({
 
               <button
                 onClick={handleToggleMicTest}
-                disabled={isLoading || state.is_call_active || state.is_testing_active}
+                disabled={isLoading || isCallActive || isTestingActive}
                 className={`py-2.5 px-6 rounded-lg font-semibold text-xs flex items-center gap-2 transition-all ${
-                  state.is_mic_test_active
+                  isMicTestActive
                     ? "bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-900/30"
                     : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-900/30"
                 } disabled:opacity-50`}
               >
-                {state.is_mic_test_active ? (
+                {isMicTestActive ? (
                   <>
                     <StopCircle className="w-4 h-4" /> Завершити та переглянути результат
                   </>
@@ -754,7 +564,6 @@ export const TestingView = React.memo<TestingViewProps>(({
             </div>
           </div>
 
-          {/* Test Review & Audio Player Card */}
           {micTestResult && (
             <div className="bg-slate-900 border border-indigo-500/40 rounded-xl p-5 shadow-lg shadow-indigo-950/40 space-y-4">
               {micTestResult.complete === false && (
@@ -768,7 +577,6 @@ export const TestingView = React.memo<TestingViewProps>(({
                   Результат тесту готовий
                 </div>
 
-                {/* Latency Metric Badge */}
                 <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-950/80 border border-indigo-500/50 text-indigo-300 text-xs font-semibold">
                   <Zap className="w-3.5 h-3.5 text-amber-400" />
                   До аудіовідповіді Gemini:
@@ -778,7 +586,6 @@ export const TestingView = React.memo<TestingViewProps>(({
                 </div>
               </div>
 
-              {/* Audio Playback Bar */}
               {micTestResult.has_audio && (
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
@@ -812,19 +619,18 @@ export const TestingView = React.memo<TestingViewProps>(({
                 </div>
               )}
 
-              {/* Text Transcripts Comparison */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <TranscriptBox
                   title="Що ви сказали в мікрофон (Українська)"
-                  text={micTestResult.stt_text || state.outgoing.stt_text}
-                  history={state.outgoing.stt_history}
+                  text={micTestResult.stt_text || outgoing.stt_text}
+                  history={outgoing.stt_history}
                   placeholder="Не вдалося розпізнати мову..."
                   themeColor="indigo"
                 />
                 <TranscriptBox
                   title={`Що почув би співрозмовник (${partnerLangLabel})`}
-                  text={micTestResult.translated_text || state.outgoing.translated_text}
-                  history={state.outgoing.translated_history}
+                  text={micTestResult.translated_text || outgoing.translated_text}
+                  history={outgoing.translated_history}
                   placeholder="Переклад відсутній..."
                   themeColor="sky"
                 />
@@ -836,4 +642,3 @@ export const TestingView = React.memo<TestingViewProps>(({
     </div>
   );
 });
-
